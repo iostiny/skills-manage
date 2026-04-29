@@ -91,7 +91,10 @@
     "sortAscending": "正排",
     "sortDescending": "倒排",
     "sortByNewest": "最新",
-    "sortByOldest": "最早"
+    "sortByOldest": "最早",
+    "installLocations": "安装位置",
+    "installLocationGlobal": "全局",
+    "uninstallFromLocation": "从此位置卸载"
   },
   "installDialog": {
     "title": "安装 {{name}}",

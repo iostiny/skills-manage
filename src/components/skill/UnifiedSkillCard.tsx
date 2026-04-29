@@ -12,46 +12,213 @@ import {
   Loader2,
   Lock,
 } from "lucide-react";
-import type { MouseEventHandler, Ref } from "react";
+import { useState, type MouseEventHandler, type Ref } from "react";
 import { useTranslation } from "react-i18next";
+import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { Checkbox } from "@/components/ui/checkbox";
 import { InlineConfirmAction } from "@/components/ui/inline-confirm-action";
 import { PlatformIcon } from "@/components/platform/PlatformIcon";
-import type { AgentWithStatus, ClaudeSourceKind } from "@/types";
+import type {
+  AgentWithStatus,
+  ClaudeSourceKind,
+  ProjectInstallation,
+} from "@/types";
 import { cn } from "@/lib/utils";
+
+// ─── Installation Helper ──────────────────────────────────────────────────────
+
+/**
+ * A flattened view of one install row for an agent: empty string means the
+ * global install, any other value is the project's absolute path.
+ */
+interface AgentInstallation {
+  project_path: string;
+}
+
+/**
+ * Combine global (`linked_agents`) and project-scoped (`project_installations`)
+ * installs for a single agent into a single ordered list. Global comes first
+ * so single-install fast-paths target it predictably.
+ */
+function collectAgentInstallations(
+  agentId: string,
+  linkedAgents: string[],
+  projectInstallations: ProjectInstallation[]
+): AgentInstallation[] {
+  const installs: AgentInstallation[] = [];
+  if (linkedAgents.includes(agentId)) {
+    installs.push({ project_path: "" });
+  }
+  for (const pi of projectInstallations) {
+    if (pi.agent_id === agentId) {
+      installs.push({ project_path: pi.project_path });
+    }
+  }
+  return installs;
+}
 
 // ─── Platform Toggle Icon (internal) ──────────────────────────────────────────
 
+/**
+ * A single platform's icon button on the central skill card.
+ *
+ * Behaviour by install count:
+ * - **0** installs → click invokes the toggle (which adds a global install).
+ * - **1** install → click invokes the toggle for that specific install
+ *   (global or project), effectively a one-click uninstall.
+ * - **≥ 2** installs → click opens a popover listing every location with a
+ *   per-row uninstall button. The icon button itself becomes the popover
+ *   trigger and does **not** mutate state on its own click.
+ *
+ * The numeric badge appears whenever there are 2+ installs so users can spot
+ * skills with mixed global/project state at a glance.
+ */
 function PlatformToggleIcon({
   agent,
   skillName,
-  isLinked,
+  installations,
   isToggling,
   onToggle,
 }: {
   agent: AgentWithStatus;
   skillName: string;
-  isLinked: boolean;
+  installations: AgentInstallation[];
   isToggling: boolean;
-  onToggle: () => void;
+  /** `projectPath = ""` targets the global install. */
+  onToggle: (projectPath: string) => void;
 }) {
   const { t } = useTranslation();
-  return (
-    <button
-      className={cn(
-        "p-1 rounded-md transition-colors cursor-pointer",
-        isLinked
-          ? "text-primary hover:bg-primary/15"
-          : "text-muted-foreground/40 hover:bg-muted/60 hover:text-muted-foreground",
-        isToggling && "animate-pulse pointer-events-none"
-      )}
-      title={agent.display_name}
-      aria-label={t("central.toggleInstallLabel", { platform: agent.display_name, skill: skillName })}
-      disabled={isToggling}
-      onClick={onToggle}
-    >
+  const installCount = installations.length;
+  const isLinked = installCount > 0;
+  const hasMultiple = installCount > 1;
+  const [popoverOpen, setPopoverOpen] = useState(false);
+
+  const handleSimpleClick = () => {
+    if (installCount === 0) {
+      // Existing add flow: toggle to global install.
+      onToggle("");
+      return;
+    }
+    if (installCount === 1) {
+      // Direct uninstall of the single install (global or project).
+      onToggle(installations[0].project_path);
+      return;
+    }
+    // Multi-install branch is handled by the popover trigger; this
+    // branch should not normally fire because the button is rendered as
+    // the popover Trigger when hasMultiple is true.
+    setPopoverOpen(true);
+  };
+
+  const handleUninstallLocation = (projectPath: string) => {
+    onToggle(projectPath);
+    // Close the popover preemptively; if the user removes the
+    // second-to-last install, the parent will re-render this button as a
+    // single-install icon on the next refresh.
+    setPopoverOpen(false);
+  };
+
+  const buttonClassName = cn(
+    "relative p-1 rounded-md transition-colors cursor-pointer",
+    isLinked
+      ? "text-primary hover:bg-primary/15"
+      : "text-muted-foreground/40 hover:bg-muted/60 hover:text-muted-foreground",
+    isToggling && "animate-pulse pointer-events-none"
+  );
+  const ariaLabel = t("central.toggleInstallLabel", {
+    platform: agent.display_name,
+    skill: skillName,
+  });
+
+  const iconBadgeContent = (
+    <>
       <PlatformIcon agentId={agent.id} className="size-4 shrink-0" size={16} />
-    </button>
+      {hasMultiple && (
+        <span
+          aria-hidden="true"
+          className="absolute -bottom-0.5 -right-0.5 inline-flex size-3 items-center justify-center rounded-full bg-primary text-[8px] font-medium leading-none text-primary-foreground"
+        >
+          {installCount}
+        </span>
+      )}
+    </>
+  );
+
+  if (!hasMultiple) {
+    return (
+      <button
+        className={buttonClassName}
+        title={agent.display_name}
+        aria-label={ariaLabel}
+        disabled={isToggling}
+        onClick={handleSimpleClick}
+      >
+        {iconBadgeContent}
+      </button>
+    );
+  }
+
+  return (
+    <PopoverPrimitive.Root open={popoverOpen} onOpenChange={setPopoverOpen}>
+      <PopoverPrimitive.Trigger
+        className={buttonClassName}
+        title={agent.display_name}
+        aria-label={ariaLabel}
+        disabled={isToggling}
+      >
+        {iconBadgeContent}
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Positioner sideOffset={6} align="start">
+          <PopoverPrimitive.Popup
+            className={cn(
+              "z-50 min-w-[16rem] max-w-sm rounded-lg bg-popover p-2 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-none",
+              "data-[starting-style]:animate-in data-[starting-style]:fade-in-0 data-[ending-style]:animate-out data-[ending-style]:fade-out-0 animation-duration-100"
+            )}
+          >
+            <div className="px-2 pt-1 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+              {t("central.installLocations")}
+            </div>
+            <ul className="space-y-0.5">
+              {installations.map((inst) => {
+                const isGlobal = inst.project_path === "";
+                const label = isGlobal
+                  ? t("central.installLocationGlobal")
+                  : inst.project_path;
+                return (
+                  <li
+                    key={inst.project_path || "__global__"}
+                    className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-muted/60"
+                  >
+                    {isGlobal ? (
+                      <Globe className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span
+                      className="flex-1 truncate text-xs text-foreground"
+                      title={label}
+                    >
+                      {label}
+                    </span>
+                    <button
+                      type="button"
+                      className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                      aria-label={t("central.uninstallFromLocation")}
+                      title={t("central.uninstallFromLocation")}
+                      disabled={isToggling}
+                      onClick={() => handleUninstallLocation(inst.project_path)}
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </PopoverPrimitive.Popup>
+        </PopoverPrimitive.Positioner>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
   );
 }
 
@@ -75,9 +242,19 @@ export interface UnifiedSkillCardProps {
   // ── central variant ──
   platformIcons?: {
     agents: AgentWithStatus[];
+    /** Agents with a global install of this skill. */
     linkedAgents: string[];
+    /**
+     * Project-scoped install rows for this skill. Optional for backward
+     * compatibility with legacy callers; defaults to an empty list.
+     */
+    projectInstallations?: ProjectInstallation[];
     skillId: string;
-    onToggle: (skillId: string, agentId: string) => void;
+    /**
+     * Toggle handler. `projectPath` is `""` for the global install and a
+     * non-empty absolute path for a project-scoped install.
+     */
+    onToggle: (skillId: string, agentId: string, projectPath: string) => void;
     togglingAgentId: string | null;
   };
 
@@ -364,16 +541,29 @@ export function UnifiedSkillCard(props: UnifiedSkillCardProps) {
                     {t("sidebar.categoryLobster")}
                   </span>
                   <div className="flex items-center gap-0.5 flex-wrap">
-                    {lobsterAgents.map((agent) => (
-                      <PlatformToggleIcon
-                        key={agent.id}
-                        agent={agent}
-                        skillName={name}
-                        isLinked={platformIcons.linkedAgents.includes(agent.id)}
-                        isToggling={platformIcons.togglingAgentId === agent.id}
-                        onToggle={() => platformIcons.onToggle(platformIcons.skillId, agent.id)}
-                      />
-                    ))}
+                    {lobsterAgents.map((agent) => {
+                      const installations = collectAgentInstallations(
+                        agent.id,
+                        platformIcons.linkedAgents,
+                        platformIcons.projectInstallations ?? []
+                      );
+                      return (
+                        <PlatformToggleIcon
+                          key={agent.id}
+                          agent={agent}
+                          skillName={name}
+                          installations={installations}
+                          isToggling={platformIcons.togglingAgentId === agent.id}
+                          onToggle={(projectPath) =>
+                            platformIcons.onToggle(
+                              platformIcons.skillId,
+                              agent.id,
+                              projectPath
+                            )
+                          }
+                        />
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -383,16 +573,29 @@ export function UnifiedSkillCard(props: UnifiedSkillCardProps) {
                     {t("sidebar.categoryCoding")}
                   </span>
                   <div className="flex items-center gap-0.5 flex-wrap">
-                    {codingAgents.map((agent) => (
-                      <PlatformToggleIcon
-                        key={agent.id}
-                        agent={agent}
-                        skillName={name}
-                        isLinked={platformIcons.linkedAgents.includes(agent.id)}
-                        isToggling={platformIcons.togglingAgentId === agent.id}
-                        onToggle={() => platformIcons.onToggle(platformIcons.skillId, agent.id)}
-                      />
-                    ))}
+                    {codingAgents.map((agent) => {
+                      const installations = collectAgentInstallations(
+                        agent.id,
+                        platformIcons.linkedAgents,
+                        platformIcons.projectInstallations ?? []
+                      );
+                      return (
+                        <PlatformToggleIcon
+                          key={agent.id}
+                          agent={agent}
+                          skillName={name}
+                          installations={installations}
+                          isToggling={platformIcons.togglingAgentId === agent.id}
+                          onToggle={(projectPath) =>
+                            platformIcons.onToggle(
+                              platformIcons.skillId,
+                              agent.id,
+                              projectPath
+                            )
+                          }
+                        />
+                      );
+                    })}
                   </div>
                 </div>
               )}

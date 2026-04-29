@@ -91,7 +91,10 @@
     "sortAscending": "Asc",
     "sortDescending": "Desc",
     "sortByNewest": "Newest",
-    "sortByOldest": "Oldest"
+    "sortByOldest": "Oldest",
+    "installLocations": "Install locations",
+    "installLocationGlobal": "Global",
+    "uninstallFromLocation": "Uninstall from this location"
   },
   "installDialog": {
     "title": "Install {{name}}",

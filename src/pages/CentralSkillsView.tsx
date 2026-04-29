@@ -84,7 +84,11 @@ const noopRefreshCounts = async () => {};
 const noopGetSkillsByAgent = async (_agentId: string) => {};
 const noopPreviewGitHubRepoImport = async () => null;
 const noopResetGitHubImport = () => {};
-const noopTogglePlatformLink = async (_skillId: string, _agentId: string) => {};
+const noopTogglePlatformLink = async (
+  _skillId: string,
+  _agentId: string,
+  _projectPath?: string
+) => {};
 const noopInstallSkill = async () => ({
   succeeded: [],
   failed: [],
@@ -308,9 +312,18 @@ export function CentralSkillsView() {
     setIsDrawerOpen(true);
   }
 
-  async function handleTogglePlatform(skillId: string, agentId: string) {
+  async function handleTogglePlatform(
+    skillId: string,
+    agentId: string,
+    projectPath: string
+  ) {
     try {
-      await togglePlatformLink(skillId, agentId);
+      // Empty string -> global scope; non-empty -> project-scoped uninstall.
+      await togglePlatformLink(
+        skillId,
+        agentId,
+        projectPath === "" ? undefined : projectPath
+      );
       await refreshCounts();
     } catch (err) {
       toast.error(t("central.installError", { error: String(err) }));
@@ -543,6 +556,7 @@ export function CentralSkillsView() {
                 platformIcons={{
                   agents,
                   linkedAgents: skill.linked_agents,
+                  projectInstallations: skill.project_installations,
                   skillId: skill.id,
                   onToggle: handleTogglePlatform,
                   togglingAgentId,

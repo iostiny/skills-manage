@@ -73,7 +73,11 @@ interface CentralSkillsState {
     method: string,
     scope?: InstallScope
   ) => Promise<BatchInstallResult>;
-  togglePlatformLink: (skillId: string, agentId: string) => Promise<void>;
+  togglePlatformLink: (
+    skillId: string,
+    agentId: string,
+    projectPath?: string
+  ) => Promise<void>;
 }
 
 // ─── Store ────────────────────────────────────────────────────────────────────
@@ -145,19 +149,47 @@ export const useCentralSkillsStore = create<CentralSkillsState>((set, get) => ({
 
   /**
    * Toggle a single platform link for a skill.
-   * If linked, uninstalls; if not linked, installs via the backend default method.
-   * Refreshes the skill list afterward so linked_agents updates.
+   *
+   * - When `projectPath` is omitted (or empty), the action targets the global
+   *   install for the agent: toggles install/uninstall based on whether the
+   *   skill is currently linked at the global scope.
+   * - When `projectPath` is a non-empty string, the action **uninstalls** the
+   *   matching project-scoped install. Project installs are created via the
+   *   InstallDialog flow (which already passes a scope), so the icon-level
+   *   toggle only needs the precise uninstall path.
+   *
+   * Refreshes the skill list afterward so `linked_agents` and
+   * `project_installations` stay in sync with the backend.
    */
-  togglePlatformLink: async (skillId, agentId) => {
+  togglePlatformLink: async (skillId, agentId, projectPath) => {
     set({ togglingAgentId: agentId, error: null });
     try {
-      const skill = get().skills.find((s) => s.id === skillId);
-      const isLinked = skill?.linked_agents.includes(agentId) ?? false;
+      // Treat empty string as "global" so callers can pass the raw
+      // `project_path` field from `ProjectInstallation` without normalising it.
+      const targetPath =
+        projectPath && projectPath.length > 0 ? projectPath : undefined;
 
-      if (isLinked) {
-        await invoke("uninstall_skill_from_agent", { skillId, agentId });
+      if (targetPath !== undefined) {
+        // Project-scoped: precise uninstall of that specific install row.
+        await invoke("uninstall_skill_from_agent", {
+          skillId,
+          agentId,
+          projectPath: targetPath,
+        });
       } else {
-        await invoke("install_skill_to_agent", { skillId, agentId, method: "auto" });
+        // Global: toggle install/uninstall based on `linked_agents`.
+        const skill = get().skills.find((s) => s.id === skillId);
+        const isLinked = skill?.linked_agents.includes(agentId) ?? false;
+
+        if (isLinked) {
+          await invoke("uninstall_skill_from_agent", { skillId, agentId });
+        } else {
+          await invoke("install_skill_to_agent", {
+            skillId,
+            agentId,
+            method: "auto",
+          });
+        }
       }
 
       const skills = await invoke<SkillWithLinks[]>("get_central_skills");
