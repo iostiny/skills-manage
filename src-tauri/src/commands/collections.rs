@@ -4,6 +4,7 @@ use tauri::State;
 use crate::db::{self, Collection, DbPool, Skill};
 use crate::AppState;
 
+use super::install_scope::InstallScope;
 use super::linker::{install_skill_to_agent_impl, BatchInstallResult, FailedInstall};
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -153,9 +154,12 @@ pub async fn batch_install_collection_impl(
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
 
+    // PR-1: collections currently install at global scope only. Project-scope
+    // batch installs land in PR-3.
+    let scope = InstallScope::Global;
     for skill in &skills {
         for agent_id in agent_ids {
-            match install_skill_to_agent_impl(pool, &skill.id, agent_id).await {
+            match install_skill_to_agent_impl(pool, &skill.id, agent_id, &scope).await {
                 Ok(_) => succeeded.push(format!("{}:{}", skill.id, agent_id)),
                 Err(e) => failed.push(FailedInstall {
                     agent_id: format!("{}:{}", skill.id, agent_id),

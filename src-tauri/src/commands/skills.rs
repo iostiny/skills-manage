@@ -597,6 +597,7 @@ mod tests {
             &SkillInstallation {
                 skill_id: "skill-a".to_string(),
                 agent_id: "claude-code".to_string(),
+                project_path: String::new(),
                 installed_path: "/tmp/claude/skill-a/SKILL.md".to_string(),
                 link_type: "symlink".to_string(),
                 symlink_target: Some("/tmp/central/skill-a".to_string()),
@@ -636,6 +637,7 @@ mod tests {
                 &SkillInstallation {
                     skill_id: "central-a".to_string(),
                     agent_id: agent_id.to_string(),
+                    project_path: String::new(),
                     installed_path: format!("/tmp/{}/central-a/SKILL.md", agent_id),
                     link_type: "symlink".to_string(),
                     symlink_target: Some("/tmp/central/central-a".to_string()),
@@ -730,6 +732,7 @@ mod tests {
             &SkillInstallation {
                 skill_id: "detail-skill".to_string(),
                 agent_id: "claude-code".to_string(),
+                project_path: String::new(),
                 installed_path: "/tmp/claude/detail-skill/SKILL.md".to_string(),
                 link_type: "copy".to_string(),
                 symlink_target: None,
@@ -898,6 +901,7 @@ mod tests {
             &SkillInstallation {
                 skill_id: "meta-skill".to_string(),
                 agent_id: "claude-code".to_string(),
+                project_path: String::new(),
                 installed_path: "/tmp/claude/meta-skill".to_string(),
                 link_type: "symlink".to_string(),
                 symlink_target: Some("/tmp/central/meta-skill".to_string()),
@@ -1065,6 +1069,7 @@ mod tests {
             &SkillInstallation {
                 skill_id: "shared-skill".to_string(),
                 agent_id: "claude-code".to_string(),
+                project_path: String::new(),
                 installed_path: "/tmp/.claude/skills/shared-skill".to_string(),
                 link_type: "copy".to_string(),
                 symlink_target: None,
@@ -1159,6 +1164,7 @@ mod tests {
             &SkillInstallation {
                 skill_id: "shared-skill".to_string(),
                 agent_id: "claude-code".to_string(),
+                project_path: String::new(),
                 installed_path: "/tmp/.claude/skills/shared-skill".to_string(),
                 link_type: "copy".to_string(),
                 symlink_target: None,
@@ -1233,6 +1239,7 @@ mod tests {
             &SkillInstallation {
                 skill_id: "copy-skill".to_string(),
                 agent_id: "cursor".to_string(),
+                project_path: String::new(),
                 installed_path: "/tmp/cursor/copy-skill".to_string(),
                 link_type: "copy".to_string(),
                 symlink_target: None,

@@ -30,6 +30,12 @@ pub struct Skill {
 pub struct SkillInstallation {
     pub skill_id: String,
     pub agent_id: String,
+    /// Absolute project path for project-scoped installs; empty string for
+    /// global (user-scope) installs. Part of the composite primary key so the
+    /// same skill can be installed at global scope and any number of project
+    /// scopes without conflict.
+    #[serde(default)]
+    pub project_path: String,
     pub installed_path: String,
     pub link_type: String,
     pub symlink_target: Option<String>,
@@ -202,6 +208,79 @@ pub async fn init_database(pool: &DbPool) -> Result<(), String> {
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
+    }
+
+    // Migration: widen the skill_installations primary key to include
+    // `project_path`. This enables the same skill to be installed at multiple
+    // scopes (global + N projects) without conflicting on the (skill_id,
+    // agent_id) PK. Existing rows carry an empty `project_path` (= global
+    // scope), preserving current behaviour for the user-level views.
+    let columns_after = sqlx::query("PRAGMA table_info(skill_installations)")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let has_project_path = columns_after.iter().any(|row| {
+        row.try_get::<String, _>("name")
+            .map(|name| name == "project_path")
+            .unwrap_or(false)
+    });
+
+    if !has_project_path {
+        // SQLite cannot ALTER a primary key in place — recreate the table.
+        let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+
+        sqlx::query("ALTER TABLE skill_installations RENAME TO skill_installations_old")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        sqlx::query(
+            "CREATE TABLE skill_installations (
+                skill_id       TEXT NOT NULL,
+                agent_id       TEXT NOT NULL,
+                project_path   TEXT NOT NULL DEFAULT '',
+                installed_path TEXT NOT NULL,
+                link_type      TEXT NOT NULL,
+                symlink_target TEXT,
+                created_at     TEXT NOT NULL,
+                PRIMARY KEY (skill_id, agent_id, project_path)
+            )",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        sqlx::query(
+            "INSERT INTO skill_installations
+             (skill_id, agent_id, project_path, installed_path, link_type, symlink_target, created_at)
+             SELECT skill_id, agent_id, '', installed_path, link_type, symlink_target,
+                    COALESCE(created_at, datetime('now'))
+             FROM skill_installations_old",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        sqlx::query("DROP TABLE skill_installations_old")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        sqlx::query("CREATE INDEX idx_skill_installations_agent ON skill_installations(agent_id)")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        sqlx::query(
+            "CREATE INDEX idx_skill_installations_project \
+             ON skill_installations(project_path) WHERE project_path != ''",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        tx.commit().await.map_err(|e| e.to_string())?;
     }
 
     // agents table
@@ -1065,7 +1144,7 @@ pub async fn get_skills_for_agent(
                 0 AS conflict_count
          FROM skills s
          JOIN skill_installations si ON s.id = si.skill_id
-         WHERE si.agent_id = ?",
+         WHERE si.agent_id = ? AND si.project_path = ''",
     )
     .bind(agent_id)
     .fetch_all(pool)
@@ -1176,15 +1255,16 @@ pub async fn upsert_skill_installation(
 ) -> Result<(), String> {
     sqlx::query(
         "INSERT INTO skill_installations
-         (skill_id, agent_id, installed_path, link_type, symlink_target, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(skill_id, agent_id) DO UPDATE SET
+         (skill_id, agent_id, project_path, installed_path, link_type, symlink_target, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(skill_id, agent_id, project_path) DO UPDATE SET
            installed_path = excluded.installed_path,
            link_type      = excluded.link_type,
            symlink_target = excluded.symlink_target",
     )
     .bind(&installation.skill_id)
     .bind(&installation.agent_id)
+    .bind(&installation.project_path)
     .bind(&installation.installed_path)
     .bind(&installation.link_type)
     .bind(&installation.symlink_target)
@@ -1195,19 +1275,26 @@ pub async fn upsert_skill_installation(
     .map_err(|e| e.to_string())
 }
 
-/// Delete an installation record for a specific skill+agent pair.
+/// Delete an installation record for a specific skill+agent+project_path triple.
+///
+/// Pass an empty string for `project_path` to target the global-scope row.
 pub async fn delete_skill_installation(
     pool: &DbPool,
     skill_id: &str,
     agent_id: &str,
+    project_path: &str,
 ) -> Result<(), String> {
-    sqlx::query("DELETE FROM skill_installations WHERE skill_id = ? AND agent_id = ?")
-        .bind(skill_id)
-        .bind(agent_id)
-        .execute(pool)
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    sqlx::query(
+        "DELETE FROM skill_installations \
+         WHERE skill_id = ? AND agent_id = ? AND project_path = ?",
+    )
+    .bind(skill_id)
+    .bind(agent_id)
+    .bind(project_path)
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// Remove installation records for a given agent where the skill ID is NOT in
@@ -1218,13 +1305,17 @@ pub async fn delete_stale_skill_installations(
     agent_id: &str,
     found_skill_ids: &[String],
 ) -> Result<(), String> {
+    // The scanner only walks each agent's *global* skills directory, so this
+    // reconciliation must never touch project-scoped rows (project_path != '').
     if found_skill_ids.is_empty() {
-        return sqlx::query("DELETE FROM skill_installations WHERE agent_id = ?")
-            .bind(agent_id)
-            .execute(pool)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string());
+        return sqlx::query(
+            "DELETE FROM skill_installations WHERE agent_id = ? AND project_path = ''",
+        )
+        .bind(agent_id)
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string());
     }
 
     let placeholders = found_skill_ids
@@ -1233,7 +1324,8 @@ pub async fn delete_stale_skill_installations(
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!(
-        "DELETE FROM skill_installations WHERE agent_id = ? AND skill_id NOT IN ({})",
+        "DELETE FROM skill_installations \
+         WHERE agent_id = ? AND project_path = '' AND skill_id NOT IN ({})",
         placeholders
     );
 
@@ -1339,6 +1431,25 @@ pub async fn get_skill_installations(
         .fetch_all(pool)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Retrieve all installation records for a specific (agent_id, project_path)
+/// scope. Used by the project-scope skill view introduced in PR-2; included
+/// here so the column is queryable from day one.
+pub async fn get_skill_installations_for_project(
+    pool: &DbPool,
+    agent_id: &str,
+    project_path: &str,
+) -> Result<Vec<SkillInstallation>, String> {
+    sqlx::query_as::<_, SkillInstallation>(
+        "SELECT * FROM skill_installations \
+         WHERE agent_id = ? AND project_path = ?",
+    )
+    .bind(agent_id)
+    .bind(project_path)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 // ─── Agents ───────────────────────────────────────────────────────────────────
@@ -1990,6 +2101,7 @@ mod tests {
         SkillInstallation {
             skill_id: skill_id.to_string(),
             agent_id: agent_id.to_string(),
+            project_path: String::new(),
             installed_path: format!("/tmp/{}/{}", agent_id, skill_id),
             link_type: link_type.to_string(),
             symlink_target: if link_type == "symlink" {
@@ -2025,7 +2137,7 @@ mod tests {
             .await
             .unwrap();
 
-        delete_skill_installation(&pool, "del-skill", "cursor")
+        delete_skill_installation(&pool, "del-skill", "cursor", "")
             .await
             .unwrap();
 

@@ -806,6 +806,7 @@ pub async fn import_discovered_skill_to_platform(
     let installation = db::SkillInstallation {
         skill_id: skill_dir_name.clone(),
         agent_id: agent_id.clone(),
+        project_path: String::new(),
         installed_path: target_path.to_string_lossy().into_owned(),
         link_type: "symlink".to_string(),
         symlink_target: Some(skill.dir_path.clone()),
@@ -1284,6 +1285,7 @@ mod tests {
         let installation = db::SkillInstallation {
             skill_id: skill_dir_name.clone(),
             agent_id: agent_id.to_string(),
+            project_path: String::new(),
             installed_path: target_path.to_string_lossy().into_owned(),
             link_type: "symlink".to_string(),
             symlink_target: Some(skill.dir_path.clone()),

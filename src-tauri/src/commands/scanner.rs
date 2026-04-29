@@ -431,9 +431,12 @@ pub async fn scan_all_skills_impl(pool: &DbPool) -> Result<ScanResult, String> {
                     db::upsert_skill(pool, &db_skill).await?;
 
                     // Bug fix: store the skill *directory* path, not the SKILL.md file path.
+                    // The scanner only walks the agent's *global* skills dir, so
+                    // project_path stays empty (= global-scope row).
                     let installation = SkillInstallation {
                         skill_id: skill.id.clone(),
                         agent_id: agent.id.clone(),
+                        project_path: String::new(),
                         installed_path: skill.dir_path.clone(),
                         link_type: skill.link_type.clone(),
                         symlink_target: skill.symlink_target.clone(),
@@ -1259,6 +1262,10 @@ mod tests {
             installs[0].installed_path,
             user_root.join("shared-skill").to_string_lossy()
         );
+        assert_eq!(
+            installs[0].project_path, "",
+            "scanner-written rows must always be global-scope"
+        );
 
         let stored_skill = db::get_skill_by_id(&pool, "shared-skill")
             .await
@@ -1521,6 +1528,7 @@ mod tests {
             1,
             "user install state should survive plugin cleanup"
         );
+        assert_eq!(installs[0].project_path, "");
     }
 
     #[tokio::test]
@@ -1642,6 +1650,8 @@ mod tests {
             skill_dir.to_string_lossy().as_ref(),
             "installed_path should be the skill directory, not the SKILL.md inside it"
         );
+        // Scanner only walks global skills dirs.
+        assert_eq!(inst.project_path, "");
     }
 
     // ── Regression: Bug 2 — rescan removes stale skills from DB ──────────────

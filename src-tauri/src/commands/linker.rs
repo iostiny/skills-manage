@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::commands::install_scope::{resolve_target_dir, InstallScope};
 use crate::db::{self, DbPool, SkillInstallation};
 use crate::AppState;
 
@@ -210,10 +211,19 @@ pub async fn install_skill_to_agent_impl(
     pool: &DbPool,
     skill_id: &str,
     agent_id: &str,
+    scope: &InstallScope,
 ) -> Result<InstallResult, String> {
-    // Guard: cannot install to the central agent itself.
+    // Guard: the central agent cannot be a target. For Global scope this would
+    // create a self-referencing symlink; for Project scope it makes no sense.
     if agent_id == "central" {
-        return Err("Cannot install a skill to the central agent itself".to_string());
+        return Err(match scope {
+            InstallScope::Global => {
+                "Cannot install a skill to the central agent itself".to_string()
+            }
+            InstallScope::Project(_) => {
+                "Cannot install a skill to the central agent at project scope".to_string()
+            }
+        });
     }
 
     // 1. Look up the target agent.
@@ -231,8 +241,8 @@ pub async fn install_skill_to_agent_impl(
     // 3. Ensure the skill exists in central (auto-centralize if needed).
     ensure_centralized(pool, skill_id, &canonical_dir).await?;
 
-    // 4. Compute symlink location.
-    let agent_dir = PathBuf::from(&agent.global_skills_dir);
+    // 4. Compute symlink location based on the requested scope.
+    let agent_dir = resolve_target_dir(&agent, scope)?;
     let symlink_path = agent_dir.join(skill_id);
 
     // 5. Ensure the agent's skills directory exists.
@@ -271,6 +281,7 @@ pub async fn install_skill_to_agent_impl(
     let installation = SkillInstallation {
         skill_id: skill_id.to_string(),
         agent_id: agent_id.to_string(),
+        project_path: scope.project_path_key().to_string(),
         installed_path: symlink_path.to_string_lossy().into_owned(),
         link_type: "symlink".to_string(),
         symlink_target: Some(canonical_dir.to_string_lossy().into_owned()),
@@ -287,11 +298,12 @@ pub async fn install_skill_to_agent_auto_impl(
     pool: &DbPool,
     skill_id: &str,
     agent_id: &str,
+    scope: &InstallScope,
 ) -> Result<InstallResult, String> {
-    match install_skill_to_agent_impl(pool, skill_id, agent_id).await {
+    match install_skill_to_agent_impl(pool, skill_id, agent_id, scope).await {
         Ok(result) => Ok(result),
         Err(error) if should_fallback_to_copy(&error) => {
-            install_skill_to_agent_copy_impl(pool, skill_id, agent_id).await
+            install_skill_to_agent_copy_impl(pool, skill_id, agent_id, scope).await
         }
         Err(error) => Err(error),
     }
@@ -316,10 +328,18 @@ pub async fn install_skill_to_agent_copy_impl(
     pool: &DbPool,
     skill_id: &str,
     agent_id: &str,
+    scope: &InstallScope,
 ) -> Result<InstallResult, String> {
-    // Guard: cannot install to the central agent itself.
+    // Guard: the central agent cannot be a target.
     if agent_id == "central" {
-        return Err("Cannot install a skill to the central agent itself".to_string());
+        return Err(match scope {
+            InstallScope::Global => {
+                "Cannot install a skill to the central agent itself".to_string()
+            }
+            InstallScope::Project(_) => {
+                "Cannot install a skill to the central agent at project scope".to_string()
+            }
+        });
     }
 
     // 1. Look up the target agent.
@@ -337,8 +357,8 @@ pub async fn install_skill_to_agent_copy_impl(
     // 3. Ensure the skill exists in central (auto-centralize if needed).
     ensure_centralized(pool, skill_id, &canonical_dir).await?;
 
-    // 4. Compute target location.
-    let agent_dir = PathBuf::from(&agent.global_skills_dir);
+    // 4. Compute target location based on the requested scope.
+    let agent_dir = resolve_target_dir(&agent, scope)?;
     let target_path = agent_dir.join(skill_id);
 
     // 5. Ensure the agent's skills directory exists.
@@ -374,6 +394,7 @@ pub async fn install_skill_to_agent_copy_impl(
     let installation = SkillInstallation {
         skill_id: skill_id.to_string(),
         agent_id: agent_id.to_string(),
+        project_path: scope.project_path_key().to_string(),
         installed_path: target_path.to_string_lossy().into_owned(),
         link_type: "copy".to_string(),
         symlink_target: None,
@@ -398,18 +419,25 @@ pub async fn uninstall_skill_from_agent_impl(
     pool: &DbPool,
     skill_id: &str,
     agent_id: &str,
+    scope: &InstallScope,
 ) -> Result<(), String> {
     // 1. Look up the agent.
     let agent = db::get_agent_by_id(pool, agent_id)
         .await?
         .ok_or_else(|| format!("Agent '{}' not found", agent_id))?;
 
-    // 2. Compute the expected install location.
-    let install_path = PathBuf::from(&agent.global_skills_dir).join(skill_id);
+    // 2. Compute the expected install location for this scope.
+    let agent_dir = resolve_target_dir(&agent, scope)?;
+    let install_path = agent_dir.join(skill_id);
 
     // 3. Look up the installation record to determine how it was installed.
+    //    Match on `(agent_id, project_path)` so we don't pick up a global row
+    //    when uninstalling a project row, or vice versa.
     let installations = db::get_skill_installations(pool, skill_id).await?;
-    let record = installations.iter().find(|r| r.agent_id == agent_id);
+    let scope_key = scope.project_path_key();
+    let record = installations
+        .iter()
+        .find(|r| r.agent_id == agent_id && r.project_path == scope_key);
     let link_type = record.map(|r| r.link_type.as_str()).unwrap_or("symlink");
 
     // 4. Inspect the entry at that path and remove it appropriately.
@@ -443,7 +471,7 @@ pub async fn uninstall_skill_from_agent_impl(
     }
 
     // 5. Remove the installation record from the database.
-    db::delete_skill_installation(pool, skill_id, agent_id).await?;
+    db::delete_skill_installation(pool, skill_id, agent_id, scope_key).await?;
 
     Ok(())
 }
@@ -458,10 +486,13 @@ pub async fn install_skill_to_agent(
     agent_id: String,
     method: Option<String>,
 ) -> Result<InstallResult, String> {
+    // PR-1: project scope is plumbed through the impl layer but not yet
+    // exposed via IPC, so all command-level calls install at global scope.
+    let scope = InstallScope::Global;
     match method.as_deref().unwrap_or("auto") {
-        "copy" => install_skill_to_agent_copy_impl(&state.db, &skill_id, &agent_id).await,
-        "symlink" => install_skill_to_agent_impl(&state.db, &skill_id, &agent_id).await,
-        _ => install_skill_to_agent_auto_impl(&state.db, &skill_id, &agent_id).await,
+        "copy" => install_skill_to_agent_copy_impl(&state.db, &skill_id, &agent_id, &scope).await,
+        "symlink" => install_skill_to_agent_impl(&state.db, &skill_id, &agent_id, &scope).await,
+        _ => install_skill_to_agent_auto_impl(&state.db, &skill_id, &agent_id, &scope).await,
     }
 }
 
@@ -472,7 +503,7 @@ pub async fn uninstall_skill_from_agent(
     skill_id: String,
     agent_id: String,
 ) -> Result<(), String> {
-    uninstall_skill_from_agent_impl(&state.db, &skill_id, &agent_id).await
+    uninstall_skill_from_agent_impl(&state.db, &skill_id, &agent_id, &InstallScope::Global).await
 }
 
 /// Tauri command: install a skill to multiple agents in one call.
@@ -489,14 +520,19 @@ pub async fn batch_install_to_agents(
     method: Option<String>,
 ) -> Result<BatchInstallResult, String> {
     let method = method.as_deref().unwrap_or("auto");
+    let scope = InstallScope::Global;
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
 
     for agent_id in &agent_ids {
         let install_result = match method {
-            "copy" => install_skill_to_agent_copy_impl(&state.db, &skill_id, agent_id).await,
-            "symlink" => install_skill_to_agent_impl(&state.db, &skill_id, agent_id).await,
-            _ => install_skill_to_agent_auto_impl(&state.db, &skill_id, agent_id).await,
+            "copy" => {
+                install_skill_to_agent_copy_impl(&state.db, &skill_id, agent_id, &scope).await
+            }
+            "symlink" => {
+                install_skill_to_agent_impl(&state.db, &skill_id, agent_id, &scope).await
+            }
+            _ => install_skill_to_agent_auto_impl(&state.db, &skill_id, agent_id, &scope).await,
         };
         match install_result {
             Ok(_) => succeeded.push(agent_id.clone()),
@@ -598,7 +634,7 @@ mod tests {
 
         create_central_skill(&central_dir, "my-skill");
 
-        let result = install_skill_to_agent_impl(&pool, "my-skill", "claude-code").await;
+        let result = install_skill_to_agent_impl(&pool, "my-skill", "claude-code", &InstallScope::Global).await;
         assert!(result.is_ok(), "install should succeed: {:?}", result);
 
         let symlink_path = agent_dir.join("my-skill");
@@ -616,7 +652,7 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "rel-skill");
 
-        install_skill_to_agent_impl(&pool, "rel-skill", "claude-code")
+        install_skill_to_agent_impl(&pool, "rel-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -639,7 +675,7 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "resolve-skill");
 
-        install_skill_to_agent_impl(&pool, "resolve-skill", "claude-code")
+        install_skill_to_agent_impl(&pool, "resolve-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -663,7 +699,7 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "dir-skill");
 
-        let result = install_skill_to_agent_impl(&pool, "dir-skill", "claude-code").await;
+        let result = install_skill_to_agent_impl(&pool, "dir-skill", "claude-code", &InstallScope::Global).await;
         assert!(result.is_ok(), "install should create missing agent dir");
         assert!(agent_dir.exists(), "agent dir should have been created");
     }
@@ -678,7 +714,7 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "db-skill");
 
-        install_skill_to_agent_impl(&pool, "db-skill", "claude-code")
+        install_skill_to_agent_impl(&pool, "db-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -700,7 +736,7 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         // Do NOT create the skill in central_dir.
 
-        let result = install_skill_to_agent_impl(&pool, "nonexistent-skill", "claude-code").await;
+        let result = install_skill_to_agent_impl(&pool, "nonexistent-skill", "claude-code", &InstallScope::Global).await;
         assert!(
             result.is_err(),
             "install should fail if canonical skill missing"
@@ -717,7 +753,7 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "some-skill");
 
-        let result = install_skill_to_agent_impl(&pool, "some-skill", "nonexistent-agent").await;
+        let result = install_skill_to_agent_impl(&pool, "some-skill", "nonexistent-agent", &InstallScope::Global).await;
         assert!(result.is_err(), "install should fail for unknown agent");
     }
 
@@ -730,7 +766,7 @@ mod tests {
         let pool = setup_db(&central_dir, &tmp.path().join("claude")).await;
         create_central_skill(&central_dir, "self-skill");
 
-        let result = install_skill_to_agent_impl(&pool, "self-skill", "central").await;
+        let result = install_skill_to_agent_impl(&pool, "self-skill", "central", &InstallScope::Global).await;
         assert!(
             result.is_err(),
             "installing to 'central' should be rejected"
@@ -749,12 +785,12 @@ mod tests {
         create_central_skill(&central_dir, "re-link-skill");
 
         // Install once.
-        install_skill_to_agent_impl(&pool, "re-link-skill", "claude-code")
+        install_skill_to_agent_impl(&pool, "re-link-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
         // Install again — should replace the existing symlink without error.
-        let result = install_skill_to_agent_impl(&pool, "re-link-skill", "claude-code").await;
+        let result = install_skill_to_agent_impl(&pool, "re-link-skill", "claude-code", &InstallScope::Global).await;
         assert!(result.is_ok(), "re-install should succeed: {:?}", result);
     }
 
@@ -772,7 +808,7 @@ mod tests {
         // Create a real (non-symlink) directory at the install location.
         fs::create_dir_all(agent_dir.join("real-dir-skill")).unwrap();
 
-        let result = install_skill_to_agent_impl(&pool, "real-dir-skill", "claude-code").await;
+        let result = install_skill_to_agent_impl(&pool, "real-dir-skill", "claude-code", &InstallScope::Global).await;
         assert!(
             result.is_err(),
             "install should refuse to overwrite a real directory"
@@ -791,14 +827,14 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "uninstall-skill");
 
-        install_skill_to_agent_impl(&pool, "uninstall-skill", "claude-code")
+        install_skill_to_agent_impl(&pool, "uninstall-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
         let symlink_path = agent_dir.join("uninstall-skill");
         assert!(symlink_path.exists() || fs::symlink_metadata(&symlink_path).is_ok());
 
-        uninstall_skill_from_agent_impl(&pool, "uninstall-skill", "claude-code")
+        uninstall_skill_from_agent_impl(&pool, "uninstall-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -818,11 +854,11 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "db-uninstall-skill");
 
-        install_skill_to_agent_impl(&pool, "db-uninstall-skill", "claude-code")
+        install_skill_to_agent_impl(&pool, "db-uninstall-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
-        uninstall_skill_from_agent_impl(&pool, "db-uninstall-skill", "claude-code")
+        uninstall_skill_from_agent_impl(&pool, "db-uninstall-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -845,7 +881,7 @@ mod tests {
         // Place a real directory where the symlink would be.
         fs::create_dir_all(agent_dir.join("protected-skill")).unwrap();
 
-        let result = uninstall_skill_from_agent_impl(&pool, "protected-skill", "claude-code").await;
+        let result = uninstall_skill_from_agent_impl(&pool, "protected-skill", "claude-code", &InstallScope::Global).await;
         assert!(
             result.is_err(),
             "uninstall should refuse to delete a real directory"
@@ -872,6 +908,7 @@ mod tests {
         let installation = SkillInstallation {
             skill_id: "ghost-skill".to_string(),
             agent_id: "claude-code".to_string(),
+            project_path: String::new(),
             installed_path: agent_dir.join("ghost-skill").to_string_lossy().into_owned(),
             link_type: "symlink".to_string(),
             symlink_target: None,
@@ -881,7 +918,7 @@ mod tests {
             .await
             .unwrap();
 
-        let result = uninstall_skill_from_agent_impl(&pool, "ghost-skill", "claude-code").await;
+        let result = uninstall_skill_from_agent_impl(&pool, "ghost-skill", "claude-code", &InstallScope::Global).await;
         assert!(result.is_ok(), "uninstall of missing path should succeed");
 
         let installations = db::get_skill_installations(&pool, "ghost-skill")
@@ -961,7 +998,9 @@ mod tests {
         let mut failed = Vec::new();
 
         for agent_id in agent_ids {
-            match install_skill_to_agent_impl(pool, skill_id, agent_id).await {
+            match install_skill_to_agent_impl(pool, skill_id, agent_id, &InstallScope::Global)
+                .await
+            {
                 Ok(_) => succeeded.push(agent_id.clone()),
                 Err(e) => failed.push(FailedInstall {
                     agent_id: agent_id.clone(),
@@ -985,7 +1024,7 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "copy-skill");
 
-        let result = install_skill_to_agent_copy_impl(&pool, "copy-skill", "claude-code").await;
+        let result = install_skill_to_agent_copy_impl(&pool, "copy-skill", "claude-code", &InstallScope::Global).await;
         assert!(result.is_ok(), "copy install should succeed: {:?}", result);
 
         let target = agent_dir.join("copy-skill");
@@ -1016,7 +1055,7 @@ mod tests {
         .unwrap();
         fs::write(skill_dir.join("extra.txt"), "extra content").unwrap();
 
-        install_skill_to_agent_copy_impl(&pool, "multi-file-skill", "claude-code")
+        install_skill_to_agent_copy_impl(&pool, "multi-file-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -1053,7 +1092,7 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "db-copy-skill");
 
-        install_skill_to_agent_copy_impl(&pool, "db-copy-skill", "claude-code")
+        install_skill_to_agent_copy_impl(&pool, "db-copy-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -1077,7 +1116,7 @@ mod tests {
         let pool = setup_db(&central_dir, &tmp.path().join("claude")).await;
         create_central_skill(&central_dir, "self-copy-skill");
 
-        let result = install_skill_to_agent_copy_impl(&pool, "self-copy-skill", "central").await;
+        let result = install_skill_to_agent_copy_impl(&pool, "self-copy-skill", "central", &InstallScope::Global).await;
         assert!(
             result.is_err(),
             "copy install to 'central' should be rejected"
@@ -1094,7 +1133,7 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         // Deliberately do NOT create the skill in central_dir.
 
-        let result = install_skill_to_agent_copy_impl(&pool, "missing-skill", "claude-code").await;
+        let result = install_skill_to_agent_copy_impl(&pool, "missing-skill", "claude-code", &InstallScope::Global).await;
         assert!(
             result.is_err(),
             "copy install should fail when canonical skill is missing"
@@ -1116,7 +1155,7 @@ mod tests {
         fs::create_dir_all(agent_dir.join("existing-dir-skill")).unwrap();
 
         let result =
-            install_skill_to_agent_copy_impl(&pool, "existing-dir-skill", "claude-code").await;
+            install_skill_to_agent_copy_impl(&pool, "existing-dir-skill", "claude-code", &InstallScope::Global).await;
         assert!(
             result.is_err(),
             "copy install should refuse to overwrite an existing real directory"
@@ -1136,7 +1175,7 @@ mod tests {
         create_central_skill(&central_dir, "uninstall-copy-skill");
 
         // First, install via copy.
-        install_skill_to_agent_copy_impl(&pool, "uninstall-copy-skill", "claude-code")
+        install_skill_to_agent_copy_impl(&pool, "uninstall-copy-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -1147,7 +1186,7 @@ mod tests {
         );
 
         // Now uninstall.
-        uninstall_skill_from_agent_impl(&pool, "uninstall-copy-skill", "claude-code")
+        uninstall_skill_from_agent_impl(&pool, "uninstall-copy-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -1167,11 +1206,11 @@ mod tests {
         let pool = setup_db(&central_dir, &agent_dir).await;
         create_central_skill(&central_dir, "db-copy-uninstall-skill");
 
-        install_skill_to_agent_copy_impl(&pool, "db-copy-uninstall-skill", "claude-code")
+        install_skill_to_agent_copy_impl(&pool, "db-copy-uninstall-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
-        uninstall_skill_from_agent_impl(&pool, "db-copy-uninstall-skill", "claude-code")
+        uninstall_skill_from_agent_impl(&pool, "db-copy-uninstall-skill", "claude-code", &InstallScope::Global)
             .await
             .unwrap();
 
@@ -1197,7 +1236,7 @@ mod tests {
         // Place a real directory with NO DB record as 'copy' type.
         fs::create_dir_all(agent_dir.join("protected-skill")).unwrap();
 
-        let result = uninstall_skill_from_agent_impl(&pool, "protected-skill", "claude-code").await;
+        let result = uninstall_skill_from_agent_impl(&pool, "protected-skill", "claude-code", &InstallScope::Global).await;
         assert!(
             result.is_err(),
             "uninstall should refuse to delete a real directory without a copy record"
@@ -1223,7 +1262,7 @@ mod tests {
         let mut succeeded = Vec::new();
         let mut failed = Vec::new();
         for agent_id in &["claude-code".to_string()] {
-            match install_skill_to_agent_copy_impl(&pool, "batch-copy-skill", agent_id).await {
+            match install_skill_to_agent_copy_impl(&pool, "batch-copy-skill", agent_id, &InstallScope::Global).await {
                 Ok(_) => succeeded.push(agent_id.clone()),
                 Err(e) => failed.push(FailedInstall {
                     agent_id: agent_id.clone(),
@@ -1241,6 +1280,242 @@ mod tests {
         assert!(
             !meta.file_type().is_symlink(),
             "batch copy install should create a real directory"
+        );
+    }
+
+    // ── Project-scope installs (PR-1 internal API) ────────────────────────────
+    //
+    // These tests exercise the new `InstallScope::Project` path through the
+    // impl layer. They are intentionally serialised onto a single mutex so the
+    // tests can mutate `$HOME` to control `resolve_target_dir`'s home-relative
+    // strip without racing other parallel tests.
+
+    use std::sync::Mutex;
+
+    static HOME_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Guard that swaps `$HOME` to `new_home` for the duration of a test and
+    /// restores the original value on drop, even on panic.
+    struct HomeOverride {
+        previous: Option<std::ffi::OsString>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl HomeOverride {
+        fn new(new_home: &Path) -> Self {
+            let guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let previous = std::env::var_os("HOME");
+            std::env::set_var("HOME", new_home);
+            Self {
+                previous,
+                _guard: guard,
+            }
+        }
+    }
+
+    impl Drop for HomeOverride {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_install_project_scope_creates_symlink_in_project_subpath() {
+        let tmp = TempDir::new().unwrap();
+        let home_dir = tmp.path().join("home");
+        let central_dir = home_dir.join(".agents/skills");
+        let agent_global_dir = home_dir.join(".claude/skills");
+        let project_dir = tmp.path().join("project-foo");
+        fs::create_dir_all(&central_dir).unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let _home = HomeOverride::new(&home_dir);
+
+        let pool = setup_db(&central_dir, &agent_global_dir).await;
+        create_central_skill(&central_dir, "proj-skill");
+
+        let scope = InstallScope::Project(project_dir.to_string_lossy().into_owned());
+        let result =
+            install_skill_to_agent_impl(&pool, "proj-skill", "claude-code", &scope).await;
+        assert!(result.is_ok(), "project-scope install should succeed: {:?}", result);
+
+        // Symlink must land under <project_dir>/.claude/skills/proj-skill
+        let expected = project_dir.join(".claude/skills/proj-skill");
+        let meta = fs::symlink_metadata(&expected)
+            .unwrap_or_else(|e| panic!("expected symlink at {}: {}", expected.display(), e));
+        assert!(meta.file_type().is_symlink());
+
+        // The DB row must record project_path so it doesn't conflict with a
+        // future global install of the same skill.
+        let installs = db::get_skill_installations(&pool, "proj-skill")
+            .await
+            .unwrap();
+        assert_eq!(installs.len(), 1);
+        assert_eq!(installs[0].project_path, project_dir.to_string_lossy());
+        assert_eq!(installs[0].agent_id, "claude-code");
+
+        // Global skills dir must NOT have been touched.
+        assert!(
+            !agent_global_dir.join("proj-skill").exists(),
+            "project install must not touch the global skills dir"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_install_project_and_global_coexist_in_db() {
+        let tmp = TempDir::new().unwrap();
+        let home_dir = tmp.path().join("home");
+        let central_dir = home_dir.join(".agents/skills");
+        let agent_global_dir = home_dir.join(".claude/skills");
+        let project_dir = tmp.path().join("proj");
+        fs::create_dir_all(&central_dir).unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let _home = HomeOverride::new(&home_dir);
+
+        let pool = setup_db(&central_dir, &agent_global_dir).await;
+        create_central_skill(&central_dir, "dual-skill");
+
+        install_skill_to_agent_impl(&pool, "dual-skill", "claude-code", &InstallScope::Global)
+            .await
+            .unwrap();
+        install_skill_to_agent_impl(
+            &pool,
+            "dual-skill",
+            "claude-code",
+            &InstallScope::Project(project_dir.to_string_lossy().into_owned()),
+        )
+        .await
+        .unwrap();
+
+        let installs = db::get_skill_installations(&pool, "dual-skill")
+            .await
+            .unwrap();
+        assert_eq!(installs.len(), 2, "both rows should coexist");
+        let mut keys: Vec<&str> = installs.iter().map(|r| r.project_path.as_str()).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["", project_dir.to_string_lossy().as_ref()]);
+    }
+
+    #[tokio::test]
+    async fn test_install_two_distinct_projects_create_two_rows() {
+        let tmp = TempDir::new().unwrap();
+        let home_dir = tmp.path().join("home");
+        let central_dir = home_dir.join(".agents/skills");
+        let agent_global_dir = home_dir.join(".claude/skills");
+        let project_a = tmp.path().join("proj-a");
+        let project_b = tmp.path().join("proj-b");
+        fs::create_dir_all(&central_dir).unwrap();
+        fs::create_dir_all(&project_a).unwrap();
+        fs::create_dir_all(&project_b).unwrap();
+
+        let _home = HomeOverride::new(&home_dir);
+
+        let pool = setup_db(&central_dir, &agent_global_dir).await;
+        create_central_skill(&central_dir, "multi-proj-skill");
+
+        install_skill_to_agent_impl(
+            &pool,
+            "multi-proj-skill",
+            "claude-code",
+            &InstallScope::Project(project_a.to_string_lossy().into_owned()),
+        )
+        .await
+        .unwrap();
+        install_skill_to_agent_impl(
+            &pool,
+            "multi-proj-skill",
+            "claude-code",
+            &InstallScope::Project(project_b.to_string_lossy().into_owned()),
+        )
+        .await
+        .unwrap();
+
+        let installs = db::get_skill_installations(&pool, "multi-proj-skill")
+            .await
+            .unwrap();
+        assert_eq!(installs.len(), 2);
+
+        let project_paths: std::collections::HashSet<&str> =
+            installs.iter().map(|r| r.project_path.as_str()).collect();
+        assert!(project_paths.contains(project_a.to_string_lossy().as_ref()));
+        assert!(project_paths.contains(project_b.to_string_lossy().as_ref()));
+    }
+
+    #[tokio::test]
+    async fn test_uninstall_project_scope_does_not_touch_global_row() {
+        let tmp = TempDir::new().unwrap();
+        let home_dir = tmp.path().join("home");
+        let central_dir = home_dir.join(".agents/skills");
+        let agent_global_dir = home_dir.join(".claude/skills");
+        let project_dir = tmp.path().join("proj");
+        fs::create_dir_all(&central_dir).unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let _home = HomeOverride::new(&home_dir);
+
+        let pool = setup_db(&central_dir, &agent_global_dir).await;
+        create_central_skill(&central_dir, "iso-skill");
+
+        // Install at both scopes.
+        install_skill_to_agent_impl(&pool, "iso-skill", "claude-code", &InstallScope::Global)
+            .await
+            .unwrap();
+        let project_scope = InstallScope::Project(project_dir.to_string_lossy().into_owned());
+        install_skill_to_agent_impl(&pool, "iso-skill", "claude-code", &project_scope)
+            .await
+            .unwrap();
+
+        // Uninstall only the project scope.
+        uninstall_skill_from_agent_impl(&pool, "iso-skill", "claude-code", &project_scope)
+            .await
+            .unwrap();
+
+        let installs = db::get_skill_installations(&pool, "iso-skill")
+            .await
+            .unwrap();
+        assert_eq!(installs.len(), 1, "global row must remain");
+        assert_eq!(installs[0].project_path, "");
+
+        // Global symlink must still exist on disk.
+        assert!(
+            fs::symlink_metadata(agent_global_dir.join("iso-skill")).is_ok(),
+            "global symlink must still exist"
+        );
+
+        // Project symlink must be gone.
+        assert!(
+            fs::symlink_metadata(project_dir.join(".claude/skills/iso-skill")).is_err(),
+            "project symlink should have been removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_install_central_agent_at_project_scope_is_rejected() {
+        let tmp = TempDir::new().unwrap();
+        let home_dir = tmp.path().join("home");
+        let central_dir = home_dir.join(".agents/skills");
+        let agent_global_dir = home_dir.join(".claude/skills");
+        let project_dir = tmp.path().join("proj");
+        fs::create_dir_all(&central_dir).unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let _home = HomeOverride::new(&home_dir);
+
+        let pool = setup_db(&central_dir, &agent_global_dir).await;
+        create_central_skill(&central_dir, "central-target-skill");
+
+        let scope = InstallScope::Project(project_dir.to_string_lossy().into_owned());
+        let result =
+            install_skill_to_agent_impl(&pool, "central-target-skill", "central", &scope).await;
+        assert!(result.is_err(), "central agent must not accept project scope");
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("central"),
+            "error should mention 'central', got: {err}"
         );
     }
 }
