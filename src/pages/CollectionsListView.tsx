@@ -507,7 +507,9 @@ export function CollectionsListView() {
             collectionName={currentDetail.name}
             skillCount={currentDetail.skills.length}
             agents={agents}
-            onInstall={(agentIds) => batchInstallCollection(currentDetail.id, agentIds)}
+            onInstall={(agentIds, scope) =>
+              batchInstallCollection(currentDetail.id, agentIds, scope)
+            }
           />
         </>
       )}

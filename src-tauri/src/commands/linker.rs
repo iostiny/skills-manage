@@ -1308,42 +1308,12 @@ mod tests {
 
     // ── Project-scope installs (PR-1 internal API) ────────────────────────────
     //
-    // These tests exercise the new `InstallScope::Project` path through the
-    // impl layer. They are intentionally serialised onto a single mutex so the
-    // tests can mutate `$HOME` to control `resolve_target_dir`'s home-relative
-    // strip without racing other parallel tests.
+    // These tests exercise the `InstallScope::Project` path through the impl
+    // layer. They share the process-wide `HomeOverride` from
+    // `install_scope::test_support` so they don't race other parallel tests
+    // that also mutate `$HOME`.
 
-    use std::sync::Mutex;
-
-    static HOME_LOCK: Mutex<()> = Mutex::new(());
-
-    /// Guard that swaps `$HOME` to `new_home` for the duration of a test and
-    /// restores the original value on drop, even on panic.
-    struct HomeOverride {
-        previous: Option<std::ffi::OsString>,
-        _guard: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl HomeOverride {
-        fn new(new_home: &Path) -> Self {
-            let guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let previous = std::env::var_os("HOME");
-            std::env::set_var("HOME", new_home);
-            Self {
-                previous,
-                _guard: guard,
-            }
-        }
-    }
-
-    impl Drop for HomeOverride {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
-        }
-    }
+    use crate::commands::install_scope::test_support::HomeOverride;
 
     #[tokio::test]
     async fn test_install_project_scope_creates_symlink_in_project_subpath() {

@@ -68,6 +68,50 @@ pub fn resolve_target_dir(agent: &Agent, scope: &InstallScope) -> Result<PathBuf
     }
 }
 
+/// Test-only helpers shared by sibling modules' `#[cfg(test)]` tests so that
+/// concurrent tests which need to mutate `$HOME` for `resolve_target_dir`
+/// don't race against each other.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::Path;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// Process-wide lock guarding any test that mutates `$HOME`.
+    static HOME_LOCK: Mutex<()> = Mutex::new(());
+
+    /// RAII guard that swaps `$HOME` to `new_home` for the duration of a test
+    /// and restores the original value on drop, even on panic.
+    pub(crate) struct HomeOverride {
+        previous: Option<std::ffi::OsString>,
+        // Lock is released when the guard drops. The field is intentionally
+        // unread; its only purpose is RAII.
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl HomeOverride {
+        pub(crate) fn new(new_home: &Path) -> Self {
+            // If a previous test panicked while holding the lock, recover the
+            // poisoned guard rather than propagating the panic.
+            let guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let previous = std::env::var_os("HOME");
+            std::env::set_var("HOME", new_home);
+            Self {
+                previous,
+                _guard: guard,
+            }
+        }
+    }
+
+    impl Drop for HomeOverride {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,7 +5,7 @@ use crate::db::{self, Collection, DbPool, Skill};
 use crate::AppState;
 
 use super::install_scope::InstallScope;
-use super::linker::{install_skill_to_agent_impl, BatchInstallResult, FailedInstall};
+use super::linker::{install_skill_to_agent_auto_impl, BatchInstallResult, FailedInstall};
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -135,14 +135,24 @@ pub async fn update_collection_impl(
         .ok_or_else(|| format!("Collection '{}' not found after update", collection_id))
 }
 
-/// Install all skills in a collection to the given agents (symlink method).
+/// Install all skills in a collection to the given agents.
 ///
 /// Each (skill, agent) pair is attempted independently. Failures are collected
 /// in the `failed` list rather than aborting the whole batch.
+///
+/// `project_path` is `None` (or empty) for a global install and a non-empty
+/// absolute path for a project-scope install. The same scope is applied to
+/// every (skill, agent) pair in the batch — a collection install is always
+/// directed at one location.
+///
+/// The install path uses `install_skill_to_agent_auto_impl` so platforms that
+/// don't support symlinks fall back to copy automatically, matching the
+/// behaviour of single-skill install.
 pub async fn batch_install_collection_impl(
     pool: &DbPool,
     collection_id: &str,
     agent_ids: &[String],
+    project_path: Option<String>,
 ) -> Result<BatchInstallResult, String> {
     // Verify the collection exists.
     db::get_collection_by_id(pool, collection_id)
@@ -154,12 +164,17 @@ pub async fn batch_install_collection_impl(
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
 
-    // PR-1: collections currently install at global scope only. Project-scope
-    // batch installs land in PR-3.
-    let scope = InstallScope::Global;
+    // Treat None and Some("") identically as a global install; non-empty paths
+    // are treated as project-scope.
+    let scope = match project_path {
+        None => InstallScope::Global,
+        Some(p) if p.is_empty() => InstallScope::Global,
+        Some(p) => InstallScope::Project(p),
+    };
+
     for skill in &skills {
         for agent_id in agent_ids {
-            match install_skill_to_agent_impl(pool, &skill.id, agent_id, &scope).await {
+            match install_skill_to_agent_auto_impl(pool, &skill.id, agent_id, &scope).await {
                 Ok(_) => succeeded.push(format!("{}:{}", skill.id, agent_id)),
                 Err(e) => failed.push(FailedInstall {
                     agent_id: format!("{}:{}", skill.id, agent_id),
@@ -291,13 +306,18 @@ pub async fn update_collection(
 }
 
 /// Tauri command: install all skills in a collection to the given agents.
+///
+/// `project_path` is optional — pass `null` (or omit) for a global install,
+/// or an absolute project path to install every member skill into that
+/// project's per-agent skills directory.
 #[tauri::command]
 pub async fn batch_install_collection(
     state: State<'_, AppState>,
     collection_id: String,
     agent_ids: Vec<String>,
+    project_path: Option<String>,
 ) -> Result<BatchInstallResult, String> {
-    batch_install_collection_impl(&state.db, &collection_id, &agent_ids).await
+    batch_install_collection_impl(&state.db, &collection_id, &agent_ids, project_path).await
 }
 
 /// Tauri command: export a collection to a JSON string.
@@ -888,9 +908,10 @@ mod tests {
             .await
             .unwrap();
 
-        let result = batch_install_collection_impl(&pool, &col.id, &["claude-code".to_string()])
-            .await
-            .unwrap();
+        let result =
+            batch_install_collection_impl(&pool, &col.id, &["claude-code".to_string()], None)
+                .await
+                .unwrap();
 
         assert_eq!(result.succeeded.len(), 2, "both skills should succeed");
         assert!(result.failed.is_empty(), "no failures expected");
@@ -964,9 +985,10 @@ mod tests {
             .await
             .unwrap();
 
-        let result = batch_install_collection_impl(&pool, &col.id, &["claude-code".to_string()])
-            .await
-            .unwrap();
+        let result =
+            batch_install_collection_impl(&pool, &col.id, &["claude-code".to_string()], None)
+                .await
+                .unwrap();
 
         assert_eq!(result.succeeded.len(), 1, "good skill should succeed");
         assert_eq!(result.failed.len(), 1, "missing skill should fail");
@@ -979,6 +1001,7 @@ mod tests {
             &pool,
             "no-such-collection",
             &["claude-code".to_string()],
+            None,
         )
         .await;
         assert!(result.is_err());
@@ -991,11 +1014,182 @@ mod tests {
             .await
             .unwrap();
 
-        let result = batch_install_collection_impl(&pool, &col.id, &["claude-code".to_string()])
-            .await
-            .unwrap();
+        let result =
+            batch_install_collection_impl(&pool, &col.id, &["claude-code".to_string()], None)
+                .await
+                .unwrap();
 
         assert!(result.succeeded.is_empty());
         assert!(result.failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_batch_install_collection_with_project_scope() {
+        use crate::commands::install_scope::test_support::HomeOverride;
+
+        let tmp = TempDir::new().unwrap();
+        let home_dir = tmp.path().join("home");
+        let central_dir = home_dir.join(".agents/skills");
+        let agent_global_dir = home_dir.join(".claude/skills");
+        let project_dir = tmp.path().join("project-scope-col");
+        fs::create_dir_all(&central_dir).unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+
+        // Force HOME so resolve_target_dir can derive the per-agent subpath.
+        let _home = HomeOverride::new(&home_dir);
+
+        let pool = setup_test_db().await;
+
+        // Redirect the central + claude-code agent dirs to our temp tree.
+        sqlx::query("UPDATE agents SET global_skills_dir = ? WHERE id = 'central'")
+            .bind(central_dir.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE agents SET global_skills_dir = ? WHERE id = 'claude-code'")
+            .bind(agent_global_dir.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Create two central skills on disk and register them in the DB.
+        for skill_id in &["proj-col-skill-1", "proj-col-skill-2"] {
+            let skill_dir = central_dir.join(skill_id);
+            fs::create_dir_all(&skill_dir).unwrap();
+            fs::write(
+                skill_dir.join("SKILL.md"),
+                format!("---\nname: {}\ndescription: Test\n---\n", skill_id),
+            )
+            .unwrap();
+
+            let skill = Skill {
+                id: skill_id.to_string(),
+                name: skill_id.to_string(),
+                description: None,
+                file_path: skill_dir.join("SKILL.md").to_string_lossy().into_owned(),
+                canonical_path: Some(skill_dir.to_string_lossy().into_owned()),
+                is_central: true,
+                source: Some("native".to_string()),
+                content: None,
+                scanned_at: Utc::now().to_rfc3339(),
+            };
+            db::upsert_skill(&pool, &skill).await.unwrap();
+        }
+
+        let col = create_collection_impl(&pool, "Project Scope Col", None)
+            .await
+            .unwrap();
+        for skill_id in &["proj-col-skill-1", "proj-col-skill-2"] {
+            add_skill_to_collection_impl(&pool, &col.id, skill_id)
+                .await
+                .unwrap();
+        }
+
+        // Install the collection at project scope.
+        let result = batch_install_collection_impl(
+            &pool,
+            &col.id,
+            &["claude-code".to_string()],
+            Some(project_dir.to_string_lossy().into_owned()),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.succeeded.len(), 2, "both skills should succeed");
+        assert!(result.failed.is_empty(), "no failures expected");
+
+        // Symlinks must land under <project_dir>/.claude/skills/, NOT in the
+        // global agent dir.
+        for skill_id in &["proj-col-skill-1", "proj-col-skill-2"] {
+            let expected = project_dir.join(".claude/skills").join(skill_id);
+            assert!(
+                fs::symlink_metadata(&expected).is_ok(),
+                "expected project-scope install at {}",
+                expected.display()
+            );
+        }
+        assert!(
+            !agent_global_dir.exists() || fs::read_dir(&agent_global_dir).map(|d| d.count() == 0).unwrap_or(true),
+            "global agent dir must not be touched by project-scope install"
+        );
+
+        // DB rows must record the project_path so global and project installs
+        // don't collide.
+        for skill_id in &["proj-col-skill-1", "proj-col-skill-2"] {
+            let installs = db::get_skill_installations(&pool, skill_id).await.unwrap();
+            assert_eq!(installs.len(), 1, "one install row per skill");
+            assert_eq!(installs[0].agent_id, "claude-code");
+            assert_eq!(installs[0].project_path, project_dir.to_string_lossy());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_batch_install_collection_empty_project_path_treated_as_global() {
+        // Some(""), like None, means "global install". This guards the JSON
+        // boundary where the frontend may send an empty string.
+        let tmp = TempDir::new().unwrap();
+        let central_dir = tmp.path().join("central");
+        let agent_dir = tmp.path().join("claude");
+        fs::create_dir_all(&central_dir).unwrap();
+
+        let pool = setup_test_db().await;
+
+        sqlx::query("UPDATE agents SET global_skills_dir = ? WHERE id = 'central'")
+            .bind(central_dir.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE agents SET global_skills_dir = ? WHERE id = 'claude-code'")
+            .bind(agent_dir.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let skill_dir = central_dir.join("empty-proj-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: empty-proj-skill\ndescription: Test\n---\n",
+        )
+        .unwrap();
+
+        let skill = Skill {
+            id: "empty-proj-skill".to_string(),
+            name: "empty-proj-skill".to_string(),
+            description: None,
+            file_path: skill_dir.join("SKILL.md").to_string_lossy().into_owned(),
+            canonical_path: Some(skill_dir.to_string_lossy().into_owned()),
+            is_central: true,
+            source: Some("native".to_string()),
+            content: None,
+            scanned_at: Utc::now().to_rfc3339(),
+        };
+        db::upsert_skill(&pool, &skill).await.unwrap();
+
+        let col = create_collection_impl(&pool, "Empty Proj Col", None)
+            .await
+            .unwrap();
+        add_skill_to_collection_impl(&pool, &col.id, "empty-proj-skill")
+            .await
+            .unwrap();
+
+        let result = batch_install_collection_impl(
+            &pool,
+            &col.id,
+            &["claude-code".to_string()],
+            Some(String::new()),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.succeeded.len(), 1);
+        assert!(result.failed.is_empty());
+
+        // Empty project_path should produce a global install row.
+        let installs = db::get_skill_installations(&pool, "empty-proj-skill")
+            .await
+            .unwrap();
+        assert_eq!(installs.len(), 1);
+        assert_eq!(installs[0].project_path, "");
     }
 }

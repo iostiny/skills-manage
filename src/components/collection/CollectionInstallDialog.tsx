@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -14,7 +14,14 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { AgentWithStatus, CollectionBatchInstallResult } from "@/types";
+import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
+import { useDiscoverStore } from "@/stores/discoverStore";
+import {
+  AgentWithStatus,
+  CollectionBatchInstallResult,
+  InstallScope,
+} from "@/types";
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -24,8 +31,15 @@ interface CollectionInstallDialogProps {
   collectionName: string;
   skillCount: number;
   agents: AgentWithStatus[];
-  onInstall: (agentIds: string[]) => Promise<CollectionBatchInstallResult>;
+  onInstall: (
+    agentIds: string[],
+    scope: InstallScope
+  ) => Promise<CollectionBatchInstallResult>;
 }
+
+// Sentinel used by the project selector to mean "let me type a custom path".
+// Mirrors InstallDialog so both dialogs share the same UX vocabulary.
+const MANUAL_PATH_SENTINEL = "__manual__";
 
 // ─── CollectionInstallDialog ──────────────────────────────────────────────────
 
@@ -41,23 +55,83 @@ export function CollectionInstallDialog({
   const targetAgents = agents.filter((a) => a.id !== "central");
 
   const [selectedAgentIds, setSelectedAgentIds] = useState<Set<string>>(new Set());
+  const [scopeKind, setScopeKind] = useState<"global" | "project">("global");
+  // Either an absolute path from the dropdown, MANUAL_PATH_SENTINEL, or "".
+  const [projectSelection, setProjectSelection] = useState<string>("");
+  // Free-form input shown when projectSelection === MANUAL_PATH_SENTINEL.
+  const [manualProjectPath, setManualProjectPath] = useState<string>("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CollectionBatchInstallResult | null>(null);
 
+  // Discovered projects feed the project picker dropdown. Discover store also
+  // hydrates this list lazily — calling loadDiscoveredSkills is cheap when the
+  // cache is warm.
+  const discoveredProjects = useDiscoverStore((s) => s.discoveredProjects);
+  const loadDiscoveredSkills = useDiscoverStore((s) => s.loadDiscoveredSkills);
+
+  const knownProjects = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { project_path: string; project_name: string }[] = [];
+    for (const proj of discoveredProjects) {
+      if (seen.has(proj.project_path)) continue;
+      seen.add(proj.project_path);
+      list.push({
+        project_path: proj.project_path,
+        project_name: proj.project_name,
+      });
+    }
+    list.sort((a, b) =>
+      a.project_name.localeCompare(b.project_name, undefined, {
+        sensitivity: "base",
+      })
+    );
+    return list;
+  }, [discoveredProjects]);
+
   // Reset when dialog opens.
   useEffect(() => {
     if (open) {
-      // Default: select all detected agents.
+      // Default: select all detected agents — collections are batch deploys
+      // and the user normally wants to fan out to every supported platform.
       const initial = new Set<string>(
         targetAgents.filter((a) => a.is_detected).map((a) => a.id)
       );
       setSelectedAgentIds(initial);
+      setScopeKind("global");
+      setProjectSelection("");
+      setManualProjectPath("");
       setError(null);
       setResult(null);
+      void loadDiscoveredSkills();
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // When the user flips to project scope, auto-pick the first known project so
+  // the confirm button isn't immediately disabled.
+  useEffect(() => {
+    if (scopeKind !== "project") return;
+    if (
+      projectSelection === "" &&
+      knownProjects.length > 0 &&
+      manualProjectPath === ""
+    ) {
+      setProjectSelection(knownProjects[0].project_path);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeKind, knownProjects.length]);
+
+  // Resolve the effective project path. Returns null when scope is "project"
+  // but the user hasn't supplied a path yet (used to disable confirm).
+  function resolveProjectPath(): string | null {
+    if (scopeKind !== "project") return null;
+    if (projectSelection === MANUAL_PATH_SENTINEL) {
+      const trimmed = manualProjectPath.trim();
+      return trimmed === "" ? null : trimmed;
+    }
+    return projectSelection === "" ? null : projectSelection;
+  }
 
   function handleToggle(agentId: string, checked: boolean) {
     setSelectedAgentIds((prev) => {
@@ -75,10 +149,22 @@ export function CollectionInstallDialog({
       return;
     }
 
+    let scope: InstallScope;
+    if (scopeKind === "global") {
+      scope = { type: "global" };
+    } else {
+      const projectPath = resolveProjectPath();
+      if (!projectPath) {
+        setError(t("installDialog.projectPathRequired"));
+        return;
+      }
+      scope = { type: "project", project_path: projectPath };
+    }
+
     setIsLoading(true);
     setError(null);
     try {
-      const installResult = await onInstall(agentIds);
+      const installResult = await onInstall(agentIds, scope);
       setResult(installResult);
       if (installResult.failed.length === 0) {
         // All succeeded — close dialog.
@@ -90,6 +176,11 @@ export function CollectionInstallDialog({
       setIsLoading(false);
     }
   }
+
+  const projectPathMissing =
+    scopeKind === "project" && resolveProjectPath() === null;
+  const confirmDisabled =
+    isLoading || selectedAgentIds.size === 0 || projectPathMissing;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -139,6 +230,70 @@ export function CollectionInstallDialog({
             )}
           </div>
 
+          {/* Install location selector — same UX as InstallDialog. */}
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+              {t("installDialog.installScope")}
+            </p>
+            <RadioGroup
+              value={scopeKind}
+              onValueChange={(v) => setScopeKind(v as "global" | "project")}
+            >
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <RadioItem value="global" aria-label={t("installDialog.installScopeGlobal")} />
+                <span className="text-sm">{t("installDialog.installScopeGlobal")}</span>
+                <span className="text-xs text-muted-foreground">
+                  {t("installDialog.installScopeGlobalDesc")}
+                </span>
+              </label>
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <RadioItem value="project" aria-label={t("installDialog.installScopeProject")} />
+                <span className="text-sm">{t("installDialog.installScopeProject")}</span>
+                <span className="text-xs text-muted-foreground">
+                  {t("installDialog.installScopeProjectDesc")}
+                </span>
+              </label>
+            </RadioGroup>
+
+            {scopeKind === "project" && (
+              <div className="space-y-2 pl-6 pt-1">
+                <label className="block text-xs text-muted-foreground">
+                  {t("installDialog.projectPath")}
+                </label>
+                <select
+                  className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  value={projectSelection}
+                  onChange={(e) => setProjectSelection(e.target.value)}
+                  aria-label={t("installDialog.projectPath")}
+                >
+                  {knownProjects.length === 0 && (
+                    <option value="" disabled>
+                      {t("installDialog.projectPathNoKnownProjects")}
+                    </option>
+                  )}
+                  {knownProjects.map((p) => (
+                    <option key={p.project_path} value={p.project_path}>
+                      {p.project_name} — {p.project_path}
+                    </option>
+                  ))}
+                  <option value={MANUAL_PATH_SENTINEL}>
+                    {t("installDialog.projectPathManualOption")}
+                  </option>
+                </select>
+
+                {projectSelection === MANUAL_PATH_SENTINEL && (
+                  <Input
+                    type="text"
+                    value={manualProjectPath}
+                    onChange={(e) => setManualProjectPath(e.target.value)}
+                    placeholder={t("installDialog.projectPathPlaceholder")}
+                    aria-label={t("installDialog.projectPath")}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Result summary if partial failure */}
           {result && result.failed.length > 0 && (
             <div className="space-y-1">
@@ -184,7 +339,7 @@ export function CollectionInstallDialog({
             </Button>
             <Button
               onClick={handleInstall}
-              disabled={isLoading || selectedAgentIds.size === 0}
+              disabled={confirmDisabled}
             >
               {isLoading ? (
                 <>

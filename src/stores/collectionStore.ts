@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import { invoke, isTauriRuntime } from "@/lib/tauri";
-import { Collection, CollectionDetail, CollectionBatchInstallResult } from "@/types";
+import {
+  Collection,
+  CollectionDetail,
+  CollectionBatchInstallResult,
+  InstallScope,
+} from "@/types";
 
 const BROWSER_FIXTURE_COLLECTIONS: Collection[] = [
   {
@@ -49,7 +54,11 @@ interface CollectionState {
   loadCollectionDetail: (id: string) => Promise<void>;
   addSkillToCollection: (collectionId: string, skillId: string) => Promise<void>;
   removeSkillFromCollection: (collectionId: string, skillId: string) => Promise<void>;
-  batchInstallCollection: (collectionId: string, agentIds: string[]) => Promise<CollectionBatchInstallResult>;
+  batchInstallCollection: (
+    collectionId: string,
+    agentIds: string[],
+    scope: InstallScope
+  ) => Promise<CollectionBatchInstallResult>;
   exportCollection: (collectionId: string) => Promise<string>;
   importCollection: (json: string) => Promise<Collection>;
   refreshCounts: () => Promise<void>;
@@ -206,13 +215,23 @@ export const useCollectionStore = create<CollectionState>((set, get) => ({
 
   /**
    * Batch install all skills in a collection to the given agents.
+   *
+   * `scope` selects the install location. For `{ type: "project" }` the
+   * project_path is forwarded to the Tauri command; for `{ type: "global" }`
+   * we send `null` so the backend treats it as a global install.
    */
-  batchInstallCollection: async (collectionId: string, agentIds: string[]) => {
+  batchInstallCollection: async (
+    collectionId: string,
+    agentIds: string[],
+    scope: InstallScope
+  ) => {
     set({ error: null });
     try {
+      const projectPath = scope.type === "project" ? scope.project_path : null;
       const result = await invoke<CollectionBatchInstallResult>("batch_install_collection", {
         collectionId,
         agentIds,
+        projectPath,
       });
       return result;
     } catch (err) {
