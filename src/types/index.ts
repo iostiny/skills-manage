@@ -66,9 +66,28 @@ export interface Skill {
   scanned_at: string;
 }
 
+/**
+ * Where a skill should be installed.
+ *
+ * - `global` — user-level install at the agent's `global_skills_dir`.
+ * - `project` — install scoped to a specific project's per-agent skills
+ *   directory (the agent's home-relative subpath joined onto `project_path`).
+ */
+export type InstallScope =
+  | { type: "global" }
+  | { type: "project"; project_path: string };
+
+/** A single project-scoped installation row reported by the backend. */
+export interface ProjectInstallation {
+  agent_id: string;
+  project_path: string;
+}
+
 export interface SkillInstallation {
   skill_id: string;
   agent_id: string;
+  /** Empty string for global installs; absolute project path otherwise. */
+  project_path?: string;
   installed_path: string;
   link_type: string;
   symlink_target?: string;
@@ -114,8 +133,18 @@ export interface SkillWithLinks {
   scanned_at: string;
   created_at?: string;
   updated_at?: string;
-  /** Agent IDs that currently have this skill installed (symlink or copy). */
+  /**
+   * Agent IDs that have a **global** install of this skill (where
+   * `project_path = ''`). Project-scoped installs live in
+   * `project_installations` so the platform-icon toggles on the central skill
+   * cards keep their global-only semantics.
+   */
   linked_agents: string[];
+  /**
+   * Project-scoped installation rows (one per `(agent_id, project_path)`).
+   * Empty when the skill has no project-level installs.
+   */
+  project_installations: ProjectInstallation[];
 }
 
 export interface BatchInstallResult {

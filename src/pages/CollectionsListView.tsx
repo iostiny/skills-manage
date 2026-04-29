@@ -24,7 +24,7 @@ import { CollectionInstallDialog } from "@/components/collection/CollectionInsta
 import { InstallDialog } from "@/components/central/InstallDialog";
 import { UnifiedSkillCard } from "@/components/skill/UnifiedSkillCard";
 import { SkillDetailDrawer } from "@/components/skill/SkillDetailDrawer";
-import { Collection, SkillWithLinks } from "@/types";
+import { Collection, InstallScope, SkillWithLinks } from "@/types";
 import { cn } from "@/lib/utils";
 import {
   consumeScrollPosition,
@@ -238,9 +238,14 @@ export function CollectionsListView() {
     setIsSingleInstallOpen(true);
   }
 
-  async function handleInstallSingleSkill(skillId: string, agentIds: string[], method: string) {
+  async function handleInstallSingleSkill(
+    skillId: string,
+    agentIds: string[],
+    method: string,
+    scope: InstallScope
+  ) {
     try {
-      const result = await installCentralSkill(skillId, agentIds, method);
+      const result = await installCentralSkill(skillId, agentIds, method, scope);
       await refreshCounts();
       if (result.failed.length > 0) {
         const failedNames = result.failed.map((f) => f.agent_id).join(", ");

@@ -53,6 +53,7 @@ const mockSkill: SkillWithLinks = {
   is_central: true,
   scanned_at: "2026-04-09T00:00:00Z",
   linked_agents: ["claude-code"],
+  project_installations: [],
 };
 
 const mockOnInstall = vi.fn();
@@ -153,7 +154,8 @@ describe("InstallDialog", () => {
       expect(mockOnInstall).toHaveBeenCalledWith(
         "frontend-design",
         expect.any(Array),
-        expect.any(String)
+        expect.any(String),
+        { type: "global" }
       );
     });
   });
@@ -171,7 +173,8 @@ describe("InstallDialog", () => {
       expect(mockOnInstall).toHaveBeenCalledWith(
         "frontend-design",
         expect.any(Array),
-        "symlink"
+        "symlink",
+        { type: "global" }
       );
     });
   });
@@ -195,7 +198,8 @@ describe("InstallDialog", () => {
       expect(mockOnInstall).toHaveBeenCalledWith(
         "frontend-design",
         expect.any(Array),
-        "copy"
+        "copy",
+        { type: "global" }
       );
     });
   });
@@ -281,6 +285,101 @@ describe("InstallDialog", () => {
       name: /安装到 0 个平台/i,
     });
     expect(confirmBtn).toBeDisabled();
+  });
+
+  // ── Install scope (global vs project) ─────────────────────────────────────
+
+  it("defaults to global scope and passes it to onInstall", async () => {
+    mockOnInstall.mockResolvedValueOnce(undefined);
+
+    renderDialog();
+    fireEvent.click(
+      screen.getByRole("button", { name: /安装到 .* 个平台/i })
+    );
+
+    await waitFor(() => {
+      expect(mockOnInstall).toHaveBeenCalledWith(
+        "frontend-design",
+        expect.any(Array),
+        expect.any(String),
+        { type: "global" }
+      );
+    });
+  });
+
+  it("disables confirm when project scope has no path selected", () => {
+    const noLinkedSkill: SkillWithLinks = {
+      ...mockSkill,
+      linked_agents: [],
+    };
+    render(
+      <InstallDialog
+        open={true}
+        onOpenChange={mockOnOpenChange}
+        skill={noLinkedSkill}
+        agents={mockAgents}
+        onInstall={mockOnInstall}
+      />
+    );
+
+    // Switch to project scope FIRST — this clears any pre-selection because
+    // project installs have no historical state to default from.
+    fireEvent.click(screen.getByLabelText("项目级"));
+
+    // Then check Cursor so the platform list is non-empty.
+    fireEvent.click(screen.getByLabelText("Cursor"));
+
+    // Switch the path source to manual entry without typing anything,
+    // forcing project_path to be empty.
+    const select = screen.getByLabelText("项目路径") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "__manual__" } });
+
+    const confirmBtn = screen.getByRole("button", {
+      name: /安装到 .* 个平台/i,
+    });
+    expect(confirmBtn).toBeDisabled();
+  });
+
+  it("passes project scope with the entered path to onInstall", async () => {
+    mockOnInstall.mockResolvedValueOnce(undefined);
+
+    const noLinkedSkill: SkillWithLinks = {
+      ...mockSkill,
+      linked_agents: [],
+    };
+    render(
+      <InstallDialog
+        open={true}
+        onOpenChange={mockOnOpenChange}
+        skill={noLinkedSkill}
+        agents={mockAgents}
+        onInstall={mockOnInstall}
+      />
+    );
+
+    fireEvent.click(screen.getByLabelText("项目级"));
+    fireEvent.click(screen.getByLabelText("Cursor"));
+
+    const select = screen.getByLabelText("项目路径") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "__manual__" } });
+
+    const input = screen.getByPlaceholderText(
+      "选择已知项目或输入路径"
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "/Users/me/myproject" } });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /安装到 .* 个平台/i })
+    );
+
+    await waitFor(() => {
+      expect(mockOnInstall).toHaveBeenCalledWith(
+        "frontend-design",
+        ["cursor"],
+        "symlink",
+        { type: "project", project_path: "/Users/me/myproject" }
+      );
+    });
   });
 
   // ── No Skill ──────────────────────────────────────────────────────────────

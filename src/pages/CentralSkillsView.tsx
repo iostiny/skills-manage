@@ -12,7 +12,7 @@ import { SkillDetailDrawer } from "@/components/skill/SkillDetailDrawer";
 import { InstallDialog } from "@/components/central/InstallDialog";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { AgentWithStatus, ScannedSkill, SkillWithLinks } from "@/types";
+import { AgentWithStatus, InstallScope, ScannedSkill, SkillWithLinks } from "@/types";
 import { GitHubRepoImportWizard } from "@/components/marketplace/GitHubRepoImportWizard";
 import { useMarketplaceStore } from "@/stores/marketplaceStore";
 import { VirtualizedList } from "@/components/ui/virtualized-list";
@@ -64,6 +64,7 @@ const BROWSER_FIXTURE_SKILLS: SkillWithLinks[] = [
     created_at: "2026-04-17T00:00:00.000Z",
     updated_at: "2026-04-17T00:00:00.000Z",
     linked_agents: ["claude-code"],
+    project_installations: [],
   },
 ];
 
@@ -316,9 +317,14 @@ export function CentralSkillsView() {
     }
   }
 
-  async function handleInstall(skillId: string, agentIds: string[], method: string) {
+  async function handleInstall(
+    skillId: string,
+    agentIds: string[],
+    method: string,
+    scope: InstallScope
+  ) {
     try {
-      const result = await installSkill(skillId, agentIds, method);
+      const result = await installSkill(skillId, agentIds, method, scope);
       // Refresh sidebar counts after install.
       await refreshCounts();
       if (result.failed.length > 0) {
@@ -368,7 +374,8 @@ export function CentralSkillsView() {
     agentIds: string[],
     method: "symlink" | "copy"
   ) {
-    await handleInstall(skillId, agentIds, method);
+    // GitHub-import flow always installs at user-global scope.
+    await handleInstall(skillId, agentIds, method, { type: "global" });
     await Promise.all(agentIds.map((agentId) => getSkillsByAgent(agentId)));
   }
 

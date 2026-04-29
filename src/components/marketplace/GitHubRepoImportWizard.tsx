@@ -20,6 +20,7 @@ import {
   GitHubSkillImportSelection,
   GitHubSkillPreview,
   AgentWithStatus,
+  InstallScope,
   SkillWithLinks,
 } from "@/types";
 import { Button } from "@/components/ui/button";
@@ -559,7 +560,11 @@ export function GitHubRepoImportWizard({
     skillId: string,
     agentIds: string[],
     method: "symlink" | "copy",
+    _scope: InstallScope,
   ) {
+    // GitHub-repo imports always install at user-global scope. Project-scope
+    // imports here are out of scope for PR-2; the parameter is accepted to
+    // match the InstallDialog onInstall signature and ignored.
     if (!onInstallImportedSkill) return;
     await onInstallImportedSkill(skillId, agentIds, method);
     setPostImportTargetSkillId(null);

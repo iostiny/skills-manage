@@ -10,6 +10,19 @@ use crate::AppState;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+/// A single project-scoped installation record returned alongside
+/// [`SkillWithLinks`].
+///
+/// `linked_agents` only covers global installs (where `project_path = ''`).
+/// Project-scoped installs are surfaced separately so the central-view UI
+/// (platform icon toggles) keeps its existing global-only semantics while
+/// project installs can still be enumerated by callers that need them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectInstallation {
+    pub agent_id: String,
+    pub project_path: String,
+}
+
 /// A Central Skill with a list of agent IDs that currently have this skill
 /// installed (via symlink or copy).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,8 +37,13 @@ pub struct SkillWithLinks {
     pub scanned_at: String,
     pub created_at: String,
     pub updated_at: String,
-    /// Agent IDs that have an installation record for this skill.
+    /// Agent IDs that have a **global** installation record for this skill
+    /// (i.e. `project_path = ''`). Project-scoped installs are reported in
+    /// [`SkillWithLinks::project_installations`] instead.
     pub linked_agents: Vec<String>,
+    /// Project-scoped installation records, one per `(agent_id, project_path)`
+    /// pair where `project_path != ''`.
+    pub project_installations: Vec<ProjectInstallation>,
 }
 
 /// An installation record enriched with the `installed_at` timestamp for
@@ -395,9 +413,13 @@ pub async fn get_skills_by_agent(
 
 /// Tauri command: return all Central Skills with per-platform link status.
 ///
-/// For each skill in the central skills directory, the response includes a
-/// `linked_agents` array listing every agent that has an installation record
-/// for that skill (regardless of whether the link type is symlink or copy).
+/// For each skill in the central skills directory, the response includes:
+/// - `linked_agents`: agent IDs with a **global** installation record
+///   (`project_path = ''`). This drives the platform-icon toggles on the
+///   central skill cards, which only reflect global state.
+/// - `project_installations`: one entry per project-scoped installation
+///   (`project_path != ''`), so callers that need to surface project installs
+///   (badges, popovers) can enumerate them without re-querying the DB.
 #[tauri::command]
 pub async fn get_central_skills(state: State<'_, AppState>) -> Result<Vec<SkillWithLinks>, String> {
     let skills = db::get_central_skills(&state.db).await?;
@@ -405,7 +427,7 @@ pub async fn get_central_skills(state: State<'_, AppState>) -> Result<Vec<SkillW
     let mut result = Vec::with_capacity(skills.len());
     for skill in skills {
         let installations = db::get_skill_installations(&state.db, &skill.id).await?;
-        let linked_agents: Vec<String> = installations.into_iter().map(|i| i.agent_id).collect();
+        let (linked_agents, project_installations) = split_installations(installations);
         let (created_at, updated_at) = skill_filesystem_timestamps(&skill);
 
         result.push(SkillWithLinks {
@@ -420,10 +442,34 @@ pub async fn get_central_skills(state: State<'_, AppState>) -> Result<Vec<SkillW
             created_at,
             updated_at,
             linked_agents,
+            project_installations,
         });
     }
 
     Ok(result)
+}
+
+/// Partition a flat list of installation rows into the global-only
+/// `linked_agents` list and the per-project `project_installations` list used
+/// by [`SkillWithLinks`].
+fn split_installations(
+    installations: Vec<db::SkillInstallation>,
+) -> (Vec<String>, Vec<ProjectInstallation>) {
+    let mut linked_agents = Vec::new();
+    let mut project_installations = Vec::new();
+
+    for installation in installations {
+        if installation.project_path.is_empty() {
+            linked_agents.push(installation.agent_id);
+        } else {
+            project_installations.push(ProjectInstallation {
+                agent_id: installation.agent_id,
+                project_path: installation.project_path,
+            });
+        }
+    }
+
+    (linked_agents, project_installations)
 }
 
 /// Tauri command: return detailed information about a skill, including all
@@ -700,6 +746,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_get_central_skills_splits_global_and_project_installations() {
+        let pool = setup_test_db().await;
+
+        let central_skill = make_skill("split-skill", "Split Skill", true);
+        db::upsert_skill(&pool, &central_skill).await.unwrap();
+
+        // Global install (project_path = "").
+        db::upsert_skill_installation(
+            &pool,
+            &SkillInstallation {
+                skill_id: "split-skill".to_string(),
+                agent_id: "claude-code".to_string(),
+                project_path: String::new(),
+                installed_path: "/tmp/claude/split-skill".to_string(),
+                link_type: "symlink".to_string(),
+                symlink_target: Some("/tmp/central/split-skill".to_string()),
+                created_at: Utc::now().to_rfc3339(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Project install for the same agent.
+        db::upsert_skill_installation(
+            &pool,
+            &SkillInstallation {
+                skill_id: "split-skill".to_string(),
+                agent_id: "claude-code".to_string(),
+                project_path: "/repo/foo".to_string(),
+                installed_path: "/repo/foo/.claude/skills/split-skill".to_string(),
+                link_type: "symlink".to_string(),
+                symlink_target: Some("/tmp/central/split-skill".to_string()),
+                created_at: Utc::now().to_rfc3339(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Project install for a different agent.
+        db::upsert_skill_installation(
+            &pool,
+            &SkillInstallation {
+                skill_id: "split-skill".to_string(),
+                agent_id: "cursor".to_string(),
+                project_path: "/repo/bar".to_string(),
+                installed_path: "/repo/bar/.cursor/skills/split-skill".to_string(),
+                link_type: "copy".to_string(),
+                symlink_target: None,
+                created_at: Utc::now().to_rfc3339(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let skills_with_links = get_central_skills_impl(&pool).await.unwrap();
+        assert_eq!(skills_with_links.len(), 1);
+
+        let s = &skills_with_links[0];
+        assert_eq!(
+            s.linked_agents,
+            vec!["claude-code".to_string()],
+            "linked_agents must contain only the global install"
+        );
+
+        let mut project = s.project_installations.clone();
+        project.sort_by(|a, b| a.project_path.cmp(&b.project_path));
+        assert_eq!(project.len(), 2);
+        assert_eq!(project[0].agent_id, "cursor");
+        assert_eq!(project[0].project_path, "/repo/bar");
+        assert_eq!(project[1].agent_id, "claude-code");
+        assert_eq!(project[1].project_path, "/repo/foo");
+    }
+
+    #[tokio::test]
     async fn test_get_central_skills_excludes_non_central() {
         let pool = setup_test_db().await;
 
@@ -848,8 +968,7 @@ mod tests {
         let mut result = Vec::with_capacity(skills.len());
         for skill in skills {
             let installations = db::get_skill_installations(pool, &skill.id).await?;
-            let linked_agents: Vec<String> =
-                installations.into_iter().map(|i| i.agent_id).collect();
+            let (linked_agents, project_installations) = split_installations(installations);
             let (created_at, updated_at) = skill_filesystem_timestamps(&skill);
             result.push(SkillWithLinks {
                 id: skill.id,
@@ -863,6 +982,7 @@ mod tests {
                 created_at,
                 updated_at,
                 linked_agents,
+                project_installations,
             });
         }
         Ok(result)

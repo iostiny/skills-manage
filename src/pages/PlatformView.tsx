@@ -13,7 +13,7 @@ import { PlatformIcon } from "@/components/platform/PlatformIcon";
 import { InstallDialog } from "@/components/central/InstallDialog";
 import { formatPathForDisplay } from "@/lib/path";
 import { cn } from "@/lib/utils";
-import { ScannedSkill, SkillWithLinks } from "@/types";
+import { InstallScope, ScannedSkill, SkillWithLinks } from "@/types";
 
 // ─── Empty State ──────────────────────────────────────────────────────────────
 
@@ -100,9 +100,14 @@ export function PlatformView() {
     setIsDialogOpen(true);
   }
 
-  async function handleInstall(skillId: string, agentIds: string[], method: string) {
+  async function handleInstall(
+    skillId: string,
+    agentIds: string[],
+    method: string,
+    scope: InstallScope
+  ) {
     try {
-      const result = await installSkill(skillId, agentIds, method);
+      const result = await installSkill(skillId, agentIds, method, scope);
       await refreshCounts();
       if (agentId) {
         await getSkillsByAgent(agentId);

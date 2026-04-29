@@ -478,17 +478,31 @@ pub async fn uninstall_skill_from_agent_impl(
 
 // ─── Tauri Commands ───────────────────────────────────────────────────────────
 
+/// Build an [`InstallScope`] from an optional project path.
+///
+/// `None` or an empty string is treated as a global install. A non-empty path
+/// becomes [`InstallScope::Project`].
+fn scope_from_project_path(project_path: Option<String>) -> InstallScope {
+    match project_path {
+        None => InstallScope::Global,
+        Some(p) if p.is_empty() => InstallScope::Global,
+        Some(p) => InstallScope::Project(p),
+    }
+}
+
 /// Tauri command: install a skill to a single agent via relative symlink.
+///
+/// `project_path = None` (or omitted) installs at the user-global scope. A
+/// non-empty path scopes the install to that project's per-agent directory.
 #[tauri::command]
 pub async fn install_skill_to_agent(
     state: State<'_, AppState>,
     skill_id: String,
     agent_id: String,
     method: Option<String>,
+    project_path: Option<String>,
 ) -> Result<InstallResult, String> {
-    // PR-1: project scope is plumbed through the impl layer but not yet
-    // exposed via IPC, so all command-level calls install at global scope.
-    let scope = InstallScope::Global;
+    let scope = scope_from_project_path(project_path);
     match method.as_deref().unwrap_or("auto") {
         "copy" => install_skill_to_agent_copy_impl(&state.db, &skill_id, &agent_id, &scope).await,
         "symlink" => install_skill_to_agent_impl(&state.db, &skill_id, &agent_id, &scope).await,
@@ -497,13 +511,18 @@ pub async fn install_skill_to_agent(
 }
 
 /// Tauri command: remove a skill's symlink from an agent.
+///
+/// `project_path = None` (or omitted) targets the global install record. A
+/// non-empty path targets that specific project's install.
 #[tauri::command]
 pub async fn uninstall_skill_from_agent(
     state: State<'_, AppState>,
     skill_id: String,
     agent_id: String,
+    project_path: Option<String>,
 ) -> Result<(), String> {
-    uninstall_skill_from_agent_impl(&state.db, &skill_id, &agent_id, &InstallScope::Global).await
+    let scope = scope_from_project_path(project_path);
+    uninstall_skill_from_agent_impl(&state.db, &skill_id, &agent_id, &scope).await
 }
 
 /// Tauri command: install a skill to multiple agents in one call.
@@ -512,15 +531,19 @@ pub async fn uninstall_skill_from_agent(
 /// `"copy"` (copies the skill directory). Each agent install is attempted
 /// independently; failures are collected in the `failed` list rather than
 /// short-circuiting the entire batch.
+///
+/// `project_path` is shared across the batch — the same scope is applied to
+/// every agent in `agent_ids`.
 #[tauri::command]
 pub async fn batch_install_to_agents(
     state: State<'_, AppState>,
     skill_id: String,
     agent_ids: Vec<String>,
     method: Option<String>,
+    project_path: Option<String>,
 ) -> Result<BatchInstallResult, String> {
     let method = method.as_deref().unwrap_or("auto");
-    let scope = InstallScope::Global;
+    let scope = scope_from_project_path(project_path);
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
 

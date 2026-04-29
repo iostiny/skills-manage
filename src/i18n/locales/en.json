@@ -108,7 +108,17 @@
     "selectPlatform": "Please select at least one platform.",
     "selectPlatforms": "Select platforms",
     "cancel": "Cancel",
-    "installing": "Installing..."
+    "installing": "Installing...",
+    "installScope": "Install location",
+    "installScopeGlobal": "Global",
+    "installScopeGlobalDesc": "(user-level skills directory)",
+    "installScopeProject": "Project",
+    "installScopeProjectDesc": "(scoped to a single project)",
+    "projectPath": "Project path",
+    "projectPathPlaceholder": "Select a known project or enter a path",
+    "projectPathRequired": "Please select a project path.",
+    "projectPathManualOption": "Enter a custom path…",
+    "projectPathNoKnownProjects": "No known projects yet. Run Discover to populate this list."
   },
   "detail": {
     "goBack": "Go back",

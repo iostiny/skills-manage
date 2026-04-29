@@ -21,7 +21,7 @@ import { SkillDetailDrawer } from "@/components/skill/SkillDetailDrawer";
 import { InstallDialog } from "@/components/central/InstallDialog";
 import { useDiscoverStore } from "@/stores/discoverStore";
 import { usePlatformStore } from "@/stores/platformStore";
-import { DiscoveredSkill, SkillWithLinks } from "@/types";
+import { DiscoveredSkill, InstallScope, SkillWithLinks } from "@/types";
 import { invoke } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
 import { consumeScrollPosition } from "@/lib/scrollRestoration";
@@ -320,7 +320,14 @@ export function DiscoverView() {
   }, [selectedSkillIds, handleInstallToCentral]);
 
   const handleInstallFromDialog = useCallback(
-    async (_skillId: string, agentIds: string[], _method: string) => {
+    async (
+      _skillId: string,
+      agentIds: string[],
+      _method: string,
+      _scope: InstallScope
+    ) => {
+      // Discover currently always imports to a platform's global skills dir;
+      // project-scope discover-imports are out of scope for PR-2 and ignored.
       if (!installTargetSkill) return;
       const targetId = installTargetSkill.id;
       setImportingIds((prev) => new Set(prev).add(targetId));
@@ -746,6 +753,7 @@ export function DiscoverView() {
             file_path: installTargetSkill.file_path,
             is_central: false,
             linked_agents: [],
+            project_installations: [],
             scanned_at: new Date().toISOString(),
           } as SkillWithLinks}
           agents={platformAgents}

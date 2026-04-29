@@ -22,6 +22,7 @@ const mockSkills: SkillWithLinks[] = [
     is_central: true,
     scanned_at: "2026-04-09T00:00:00Z",
     linked_agents: ["claude-code", "cursor"],
+    project_installations: [],
   },
   {
     id: "code-reviewer",
@@ -32,6 +33,7 @@ const mockSkills: SkillWithLinks[] = [
     is_central: true,
     scanned_at: "2026-04-09T00:00:00Z",
     linked_agents: [],
+    project_installations: [],
   },
 ];
 
@@ -173,6 +175,7 @@ describe("centralSkillsStore", () => {
       skillId: "frontend-design",
       agentIds: ["cursor"],
       method: "symlink",
+      projectPath: null,
     });
     // Refresh call
     expect(invoke).toHaveBeenCalledWith("get_central_skills");
@@ -196,6 +199,28 @@ describe("centralSkillsStore", () => {
       skillId: "frontend-design",
       agentIds: ["cursor"],
       method: "copy",
+      projectPath: null,
+    });
+  });
+
+  it("forwards project scope to batch_install_to_agents", async () => {
+    const batchResult = { succeeded: ["cursor"], failed: [] };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(batchResult)
+      .mockResolvedValueOnce(mockSkills);
+
+    await useCentralSkillsStore
+      .getState()
+      .installSkill("frontend-design", ["cursor"], "symlink", {
+        type: "project",
+        project_path: "/repo/foo",
+      });
+
+    expect(invoke).toHaveBeenCalledWith("batch_install_to_agents", {
+      skillId: "frontend-design",
+      agentIds: ["cursor"],
+      method: "symlink",
+      projectPath: "/repo/foo",
     });
   });
 

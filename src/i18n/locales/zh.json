@@ -108,7 +108,17 @@
     "selectPlatform": "请至少选择一个平台。",
     "selectPlatforms": "选择平台",
     "cancel": "取消",
-    "installing": "安装中..."
+    "installing": "安装中...",
+    "installScope": "安装位置",
+    "installScopeGlobal": "全局",
+    "installScopeGlobalDesc": "(用户级技能目录)",
+    "installScopeProject": "项目级",
+    "installScopeProjectDesc": "(仅作用于单个项目)",
+    "projectPath": "项目路径",
+    "projectPathPlaceholder": "选择已知项目或输入路径",
+    "projectPathRequired": "请选择项目路径。",
+    "projectPathManualOption": "手动输入路径…",
+    "projectPathNoKnownProjects": "暂无已知项目，可先运行项目扫描或手动输入路径。"
   },
   "detail": {
     "goBack": "返回",

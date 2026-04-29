@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import { invoke, isTauriRuntime } from "@/lib/tauri";
-import { AgentWithStatus, BatchInstallResult, SkillWithLinks } from "@/types";
+import {
+  AgentWithStatus,
+  BatchInstallResult,
+  InstallScope,
+  SkillWithLinks,
+} from "@/types";
 
 export const BROWSER_FIXTURE_AGENTS: AgentWithStatus[] = [
   {
@@ -45,6 +50,7 @@ export const BROWSER_FIXTURE_SKILLS: SkillWithLinks[] = [
     created_at: "2026-04-17T00:00:00.000Z",
     updated_at: "2026-04-17T00:00:00.000Z",
     linked_agents: ["claude-code"],
+    project_installations: [],
   },
 ];
 
@@ -64,7 +70,8 @@ interface CentralSkillsState {
   installSkill: (
     skillId: string,
     agentIds: string[],
-    method: string
+    method: string,
+    scope?: InstallScope
   ) => Promise<BatchInstallResult>;
   togglePlatformLink: (skillId: string, agentId: string) => Promise<void>;
 }
@@ -107,14 +114,22 @@ export const useCentralSkillsStore = create<CentralSkillsState>((set, get) => ({
   /**
    * Install a skill to one or more agents. Refreshes the skill list after
    * a successful (or partial) install so link status icons update.
+   *
+   * `scope` defaults to `{ type: "global" }` for backward compatibility. When
+   * the scope is project-level, the project path is forwarded to the backend
+   * via `project_path`; for global installs the field is omitted (Tauri
+   * deserialises the absent JSON field as `Option::None`).
    */
-  installSkill: async (skillId, agentIds, method) => {
+  installSkill: async (skillId, agentIds, method, scope = { type: "global" }) => {
     set({ isInstalling: true, error: null });
     try {
+      const projectPath =
+        scope.type === "project" ? scope.project_path : null;
       const result = await invoke<BatchInstallResult>("batch_install_to_agents", {
         skillId,
         agentIds,
         method,
+        projectPath,
       });
 
       // Refresh central skills to get updated link status.

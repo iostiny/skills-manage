@@ -22,7 +22,7 @@ import { CollectionEditor } from "@/components/collection/CollectionEditor";
 import { SkillPickerDialog } from "@/components/collection/SkillPickerDialog";
 import { CollectionInstallDialog } from "@/components/collection/CollectionInstallDialog";
 import { InstallDialog } from "@/components/central/InstallDialog";
-import { SkillWithLinks } from "@/types";
+import { InstallScope, SkillWithLinks } from "@/types";
 import {
   consumeScrollPosition,
   createScrollRestorationState,
@@ -160,9 +160,14 @@ export function CollectionView() {
     setIsSingleInstallOpen(true);
   }
 
-  async function handleInstallSingleSkill(skillId: string, agentIds: string[], method: string) {
+  async function handleInstallSingleSkill(
+    skillId: string,
+    agentIds: string[],
+    method: string,
+    scope: InstallScope
+  ) {
     try {
-      const result = await installCentralSkill(skillId, agentIds, method);
+      const result = await installCentralSkill(skillId, agentIds, method, scope);
       await refreshCounts();
       if (result.failed.length > 0) {
         const failedNames = result.failed.map((f) => f.agent_id).join(", ");
