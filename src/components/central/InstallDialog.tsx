@@ -35,6 +35,20 @@ interface InstallDialogProps {
     method: InstallMethod,
     scope: InstallScope
   ) => Promise<void>;
+  /**
+   * Whether to show the project-scope install option. Required for the central
+   * library; not appropriate for views that are already inside a project (e.g.
+   * Discover), where it would let users install a skill from project A into
+   * project B by mistake. Defaults to `true`.
+   */
+  allowProjectScope?: boolean;
+  /**
+   * Whether to allow confirming with zero platforms selected. Used by the
+   * Discover "install to central" flow, where the user may either pick
+   * platforms to install to alongside centralization, or pick none and just
+   * centralize. Defaults to `false` (at least one platform required).
+   */
+  allowEmptyAgents?: boolean;
 }
 
 // Sentinel value that means "the user wants to type a custom project path"
@@ -51,6 +65,8 @@ export function InstallDialog({
   skill,
   agents,
   onInstall,
+  allowProjectScope = true,
+  allowEmptyAgents = false,
 }: InstallDialogProps) {
   const { t } = useTranslation();
   // Only show non-central agents in the install dialog.
@@ -183,7 +199,7 @@ export function InstallDialog({
     if (!skill) return;
 
     const agentIds = Array.from(selectedAgentIds);
-    if (agentIds.length === 0) {
+    if (agentIds.length === 0 && !allowEmptyAgents) {
       setError(t("installDialog.selectPlatform"));
       return;
     }
@@ -217,7 +233,9 @@ export function InstallDialog({
   const projectPathMissing =
     scopeKind === "project" && resolveProjectPath() === null;
   const confirmDisabled =
-    isLoading || selectedAgentIds.size === 0 || projectPathMissing;
+    isLoading ||
+    (!allowEmptyAgents && selectedAgentIds.size === 0) ||
+    projectPathMissing;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -229,7 +247,9 @@ export function InstallDialog({
 
         <DialogBody className="space-y-5">
           <DialogDescription>
-            {t("installDialog.choosePlatforms")}
+            {allowEmptyAgents
+              ? t("installDialog.choosePlatformsOptional")
+              : t("installDialog.choosePlatforms")}
           </DialogDescription>
 
           {/* Platform checkboxes */}
@@ -284,7 +304,8 @@ export function InstallDialog({
             )}
           </div>
 
-          {/* Install location selector */}
+          {/* Install location selector — only shown when allowed */}
+          {allowProjectScope && (
           <div className="space-y-2">
             <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
               {t("installDialog.installScope")}
@@ -347,6 +368,7 @@ export function InstallDialog({
               </div>
             )}
           </div>
+          )}
 
           {/* Install method selector */}
           <div className="space-y-2">

@@ -125,6 +125,11 @@ export function DiscoverView() {
   const [installTargetSkill, setInstallTargetSkill] =
     useState<DiscoveredSkill | null>(null);
   const [isInstallDialogOpen, setIsInstallDialogOpen] = useState(false);
+  // "centralize": entry from the ↗ button — always centralizes and optionally
+  // installs to platforms (zero platforms is allowed).
+  // "platform": entry from the + button — must install to at least one
+  // platform (centralization is implicit via ensure_centralized).
+  const [dialogMode, setDialogMode] = useState<"centralize" | "platform">("platform");
   const [drawerSkillId, setDrawerSkillId] = useState<string | null>(null);
   const [drawerFilePath, setDrawerFilePath] = useState<string | null>(null);
   const [drawerDiscoverMeta, setDrawerDiscoverMeta] = useState<{
@@ -287,7 +292,8 @@ export function DiscoverView() {
 
   // ── Handlers ───────────────────────────────────────────────────────────────
 
-  const handleInstallToCentral = useCallback(
+  // Centralize directly (used by the batch entry; no dialog).
+  const centralizeSkill = useCallback(
     async (skillId: string) => {
       setImportingIds((prev) => new Set(prev).add(skillId));
       try {
@@ -307,17 +313,31 @@ export function DiscoverView() {
     [importToCentral, refreshCounts, refreshDiscoverCounts, t]
   );
 
+  // ↗ button: open the install dialog so the user can centralize and
+  // optionally install to platforms in the same step.
+  const handleInstallToCentral = useCallback(
+    (skillId: string) => {
+      const skill = displayedSkills.find((s) => s.id === skillId);
+      if (!skill) return;
+      setInstallTargetSkill(skill);
+      setDialogMode("centralize");
+      setIsInstallDialogOpen(true);
+    },
+    [displayedSkills]
+  );
+
   const handleInstallToPlatform = useCallback((skill: DiscoveredSkill) => {
     setInstallTargetSkill(skill);
+    setDialogMode("platform");
     setIsInstallDialogOpen(true);
   }, []);
 
   const handleBatchInstallCentral = useCallback(async () => {
     const ids = Array.from(selectedSkillIds);
     for (const id of ids) {
-      await handleInstallToCentral(id);
+      await centralizeSkill(id);
     }
-  }, [selectedSkillIds, handleInstallToCentral]);
+  }, [selectedSkillIds, centralizeSkill]);
 
   const handleInstallFromDialog = useCallback(
     async (
@@ -326,12 +346,16 @@ export function DiscoverView() {
       _method: string,
       _scope: InstallScope
     ) => {
-      // Discover currently always imports to a platform's global skills dir;
-      // project-scope discover-imports are out of scope for PR-2 and ignored.
       if (!installTargetSkill) return;
       const targetId = installTargetSkill.id;
       setImportingIds((prev) => new Set(prev).add(targetId));
       try {
+        // In "centralize" mode, import to central first; if any platforms were
+        // also picked, install to each via importToPlatform afterwards (it
+        // becomes a no-op for the already-centralized step).
+        if (dialogMode === "centralize") {
+          await importToCentral(targetId);
+        }
         for (const agentId of agentIds) {
           await importToPlatform(targetId, agentId);
         }
@@ -349,7 +373,7 @@ export function DiscoverView() {
         setInstallTargetSkill(null);
       }
     },
-    [installTargetSkill, importToPlatform, refreshCounts, refreshDiscoverCounts, t]
+    [installTargetSkill, dialogMode, importToCentral, importToPlatform, refreshCounts, refreshDiscoverCounts, t]
   );
 
   const handleRescan = useCallback(async () => {
@@ -758,6 +782,8 @@ export function DiscoverView() {
           } as SkillWithLinks}
           agents={platformAgents}
           onInstall={handleInstallFromDialog}
+          allowProjectScope={false}
+          allowEmptyAgents={dialogMode === "centralize"}
         />
       )}
 

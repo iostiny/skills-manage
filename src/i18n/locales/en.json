@@ -96,6 +96,7 @@
   "installDialog": {
     "title": "Install {{name}}",
     "choosePlatforms": "Choose which platforms to install this skill to.",
+    "choosePlatformsOptional": "Pick platforms to install to (and add to the central library); leave empty to only add to central.",
     "noPlatforms": "No platforms detected. Add platforms in Settings.",
     "installMethod": "Install method",
     "symlink": "Symlink",

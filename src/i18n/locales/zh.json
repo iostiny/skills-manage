@@ -96,6 +96,7 @@
   "installDialog": {
     "title": "安装 {{name}}",
     "choosePlatforms": "选择要安装此技能的平台。",
+    "choosePlatformsOptional": "勾选要安装的平台并加入中央技能库；不选任何平台则仅加入中央。",
     "noPlatforms": "未检测到平台。请在设置中添加平台。",
     "installMethod": "安装方式",
     "symlink": "符号链接",
